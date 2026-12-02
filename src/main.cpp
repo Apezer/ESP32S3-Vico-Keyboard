@@ -119,12 +119,16 @@ static bool oled_sleeping = false;
 static bool ble_idle_active = false;
 // 深睡唤醒按键只负责启动设备，必须等全部释放后才恢复正常 HID 扫描。
 static bool sleep_wake_suppress_keys_until_release = false;
-// 旋钮旋转使用媒体键短按状态机；旋钮按压边沿由语音会话单独处理。
+// 旋钮旋转使用媒体键短按状态机；旋钮按压是每套预设的第 9 个可配置输入。
 static ConsumerAction encoderMediaAction = ConsumerAction::NONE;
 static int8_t encoderVolumeSteps = 0;
 static uint32_t encoderMediaAt = 0;
+static bool encoderButtonHeld = false;
 // 语音结束时仍按住的物理键必须先松开，不能在恢复扫描后补发旧按键。
 static bool voiceSuppressKeysUntilRelease = false;
+// 记录启动按住说话的输入。0～7 为 KEY1～KEY8，8 为旋钮按压。
+static int8_t voiceTriggerInput = -1;
+static uint32_t voiceKeyReleaseStartedAt = 0;
 
 /** @brief 设备端设置菜单的页面状态。 */
 enum class SettingsScreen : uint8_t {
@@ -202,6 +206,7 @@ void exitSettingsMenu();
 void handleSettingsKeyPress(uint8_t index);
 void handleSettingsEncoderSteps(int8_t steps);
 void renderSettingsMenu();
+void rebuildHidState();
 
 // =============================================================================
 // OLED 帧提交、唤醒和自动休眠
@@ -245,6 +250,9 @@ void updateOledSleep(unsigned long now) {
 void resetKeyTracking() {
     encoderMediaAction = ConsumerAction::NONE;
     encoderVolumeSteps = 0;
+    encoderButtonHeld = false;
+    voiceTriggerInput = -1;
+    voiceKeyReleaseStartedAt = 0;
     RotaryEncoder::discard();
     const unsigned long now = millis();
     for (uint8_t i = 0; i < NUM_KEYS; i++) {
@@ -534,11 +542,59 @@ void pressBinding(const KeyBinding &binding) {
     }
 }
 
+/** @brief 返回当前传输是否已经建立语音接收通道。 */
+bool voiceTransportReady() {
+    return keyboard_mode == KeyboardMode::USB
+        ? usb_mounted && oledTwin.voiceReady()
+        : bleKeyboard.isConnected() && oledRuntime.voiceReady();
+}
+
+/** @brief 由任意可配置输入启动最高优先级的按住说话会话。 */
+void startVoiceFromInput(uint8_t inputIndex, uint32_t now) {
+    releaseAllHid();
+    encoderVolumeSteps = 0;
+    // 即使接收端或麦克风尚未就绪，也要消费本次按压直到全部释放，避免用户
+    // 一直按住时每隔错误提示周期重复启动失败的语音会话。
+    voiceSuppressKeysUntilRelease = true;
+    if (voiceCapture.start(now, voiceTransportReady())) {
+        voiceTriggerInput = static_cast<int8_t>(inputIndex);
+        voiceKeyReleaseStartedAt = 0;
+    }
+    display_dirty = true;
+}
+
 /**
- * @brief 将 EC11 旋转转换为音量短按，并用按压边沿控制语音会话。
+ * @brief 语音独占期间仍检测物理按键触发源的松开边沿。
  *
- * 按下旋钮会先释放全部 HID 状态，再启动最高优先级录音；松开后停止采样。
- * 录音期间丢弃旋转量，不发送音量或暂停键。
+ * 主循环在录音期间不会执行普通按键派发，因此这里直接读取触发键 GPIO，并使用
+ * 独立的释放消抖计时。旋钮释放由 RotaryEncoder 的按钮状态机处理。
+ */
+void updateVoiceKeyRelease(uint32_t now) {
+    if (!voiceCapture.recording() || voiceTriggerInput < 0 ||
+        voiceTriggerInput >= VICO_KEY_COUNT) {
+        voiceKeyReleaseStartedAt = 0;
+        return;
+    }
+
+    if (digitalRead(KEY_PINS[voiceTriggerInput]) == LOW) {
+        voiceKeyReleaseStartedAt = 0;
+        return;
+    }
+    if (voiceKeyReleaseStartedAt == 0) {
+        voiceKeyReleaseStartedAt = now;
+        return;
+    }
+    if (now - voiceKeyReleaseStartedAt >= DEBOUNCE_MS) {
+        voiceCapture.stop(now);
+        voiceKeyReleaseStartedAt = 0;
+    }
+}
+
+/**
+ * @brief 将 EC11 旋转转换为音量短按，并派发可配置的旋钮按压动作。
+ *
+ * 旋钮按压与 KEY1～KEY8 共用 KeyBinding。默认是按住说话，也可配置为快捷键、
+ * 系统功能或按住说话。录音期间丢弃旋转量，不发送其他 HID 动作。
  */
 void updateEncoderMedia(uint32_t now) {
     const int8_t steps = RotaryEncoder::takeSteps();
@@ -548,12 +604,17 @@ void updateEncoderMedia(uint32_t now) {
     if (voiceCapture.active()) {
         encoderVolumeSteps = 0;
         encoderMediaAction = ConsumerAction::NONE;
-        if (buttonEvent == RotaryEncoder::ButtonEvent::RELEASED) voiceCapture.stop(now);
+        if (voiceTriggerInput == VICO_ENCODER_BUTTON_INDEX &&
+            buttonEvent == RotaryEncoder::ButtonEvent::RELEASED && voiceCapture.recording()) {
+            encoderButtonHeld = false;
+            voiceCapture.stop(now);
+        }
         return;
     }
 
     // 设置菜单独占旋转事件：顺时针向下、逆时针向上，不向主机发送音量报告。
     if (settingsMenu.active) {
+        encoderButtonHeld = false;
         encoderVolumeSteps = 0;
         encoderMediaAction = ConsumerAction::NONE;
         if (steps != 0) handleSettingsEncoderSteps(steps);
@@ -561,16 +622,26 @@ void updateEncoderMedia(uint32_t now) {
     }
 
     if (buttonEvent == RotaryEncoder::ButtonEvent::PRESSED) {
-        const bool transportReady = keyboard_mode == KeyboardMode::USB
-            ? usb_mounted && oledTwin.voiceReady()
-            : bleKeyboard.isConnected() && oledRuntime.voiceReady();
-        releaseAllHid();
-        encoderVolumeSteps = 0;
-        if (voiceCapture.start(now, transportReady)) {
-            voiceSuppressKeysUntilRelease = true;
+        encoderButtonHeld = true;
+        const KeyBinding &binding = keyProfiles.binding(VICO_ENCODER_BUTTON_INDEX);
+        if (binding.action == KeyActionType::FN) {
+            fn_pressed = true;
+            fn_source_key = VICO_ENCODER_BUTTON_INDEX;
+            rebuildHidState();
+            return;
         }
-        display_dirty = true;
-        return;
+        if (binding.action == KeyActionType::VOICE) {
+            startVoiceFromInput(VICO_ENCODER_BUTTON_INDEX, now);
+            return;
+        }
+        pressBinding(binding);
+    } else if (buttonEvent == RotaryEncoder::ButtonEvent::RELEASED) {
+        encoderButtonHeld = false;
+        if (fn_source_key == VICO_ENCODER_BUTTON_INDEX) {
+            fn_pressed = false;
+            fn_source_key = -1;
+        }
+        rebuildHidState();
     }
 
     const bool connected = keyboard_mode == KeyboardMode::USB
@@ -581,6 +652,10 @@ void updateEncoderMedia(uint32_t now) {
             keyProfiles.binding(i).action == KeyActionType::CONSUMER) {
             mediaKeyHeld = true;
         }
+    }
+    if (encoderButtonHeld &&
+        keyProfiles.binding(VICO_ENCODER_BUTTON_INDEX).action == KeyActionType::CONSUMER) {
+        mediaKeyHeld = true;
     }
     if (!connected || settingsMenu.active || mediaKeyHeld) {
         // 菜单进入/按键变化已经调用 releaseAllHid()；离线时没有可发送的主机。
@@ -639,6 +714,7 @@ void rebuildHidState() {
         if (!key_state[index] || profile_switch_consumed[index]) continue;
         pressBinding(keyProfiles.binding(index));
     }
+    if (encoderButtonHeld) pressBinding(keyProfiles.binding(VICO_ENCODER_BUTTON_INDEX));
 }
 
 /** 激活键盘上选择的预设，并通知已连接的软件。 */
@@ -688,10 +764,18 @@ void handleKeyPress(uint8_t index) {
         return;
     }
 
+    if (binding.action == KeyActionType::VOICE) {
+        startVoiceFromInput(index, millis());
+        return;
+    }
+
     rebuildHidState();
 }
 
 void handleKeyRelease(uint8_t index) {
+    if (voiceTriggerInput == static_cast<int8_t>(index) && voiceCapture.recording()) {
+        voiceCapture.stop(millis());
+    }
     if (index == fn_source_key) {
         fn_pressed = false;
         fn_source_key = -1;
@@ -1672,7 +1756,7 @@ void renderVoiceCapturePage() {
         const uint8_t fill = static_cast<uint8_t>(voiceCapture.levelPercent() * 124 / 100);
         if (fill > 0) display.fillRect(2, 34, fill, 6, SSD1306_WHITE);
         display.setCursor(8, 52);
-        display.print("RELEASE KNOB TO SEND");
+        display.print("RELEASE KEY TO SEND");
     } else if (voiceCapture.state() == VoiceCapture::State::ERROR_NOTICE) {
         display.setCursor(20, 22);
         display.print("VOICE NOT READY");
@@ -1824,7 +1908,8 @@ void loop() {
     unsigned long now = millis();
     updateUsbConnectionState(now);
 
-    // 旋钮按压决定是否进入语音独占状态，因此必须先于按键、RGB 和后台同步处理。
+    // 语音独占期间仍需观察触发按键何时松开；随后派发旋钮按压与旋转事件。
+    updateVoiceKeyRelease(now);
     updateEncoderMedia(now);
     if (voiceCapture.active()) {
         // 语音界面拥有最高显示优先级。先标记品牌页已离开，语音结束后下一轮
@@ -1934,6 +2019,8 @@ void loop() {
                 } else if (!key_state[i] && last_reported[i]) {
                     handleKeyRelease(i);
                 }
+                // 语音动作立即取得独占权，不再派发同一轮扫描中的其他按键。
+                if (voiceCapture.active()) break;
             }
         }
 

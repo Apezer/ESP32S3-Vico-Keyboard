@@ -45,7 +45,7 @@ public:
     /** @brief 准备录音模块；I2S 驱动延迟到第一次录音时安装。 */
     void begin();
     /**
-     * @brief 旋钮按下时开始新的独占语音会话。
+     * @brief 配置为语音输入的按键或旋钮按下时开始新的独占语音会话。
      * @param now 当前毫秒计数。
      * @param transportReady USB/BLE 接收端是否已就绪。
      */

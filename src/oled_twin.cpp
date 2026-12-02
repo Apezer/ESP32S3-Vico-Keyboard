@@ -13,7 +13,8 @@ namespace {
 // =============================================================================
 // 协议与固件能力常量
 // =============================================================================
-constexpr uint8_t PROTOCOL_VERSION = 3;
+constexpr uint8_t PROTOCOL_VERSION = 4;
+constexpr uint8_t PROFILE_VERSION = 2;
 constexpr uint8_t DISPLAY_WIDTH = 128;
 constexpr uint8_t DISPLAY_HEIGHT = 64;
 constexpr uint8_t SSD1306_PAGE_LAYOUT = 1;
@@ -173,7 +174,7 @@ void OledTwinTransport::processHostCommand() {
         case Command::PROFILE_BEGIN: {
             ProfileResult result = ProfileResult::INVALID_BINDING;
             const uint8_t profileIndex = payloadLength >= 2 ? packet[3] : 0xFF;
-            if (profiles_ != nullptr && payloadLength >= 2 && packet[2] == 1) {
+            if (profiles_ != nullptr && payloadLength >= 2 && packet[2] == PROFILE_VERSION) {
                 result = profiles_->beginUpdate(profileIndex);
             }
             queueCommandAck(command, result, profileIndex);

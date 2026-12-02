@@ -174,7 +174,7 @@ private:
 
     // 蓝牙预设子协议使用独立包头，与 USB 复用命令编号和 5 字节 KeyBinding。
     static constexpr uint8_t PROFILE_MAGIC = 0xB7;
-    static constexpr uint8_t PROFILE_VERSION = 1;
+    static constexpr uint8_t PROFILE_VERSION = 2;
     static constexpr uint8_t PROFILE_HELLO = 0x01;
     static constexpr uint8_t PROFILE_BEGIN = 0x10;
     static constexpr uint8_t PROFILE_SET_KEY = 0x11;

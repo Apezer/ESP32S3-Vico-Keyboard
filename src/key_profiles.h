@@ -11,6 +11,8 @@
 #include <Arduino.h>
 
 constexpr uint8_t VICO_KEY_COUNT = 8;
+constexpr uint8_t VICO_INPUT_COUNT = 9;
+constexpr uint8_t VICO_ENCODER_BUTTON_INDEX = 8;
 constexpr uint8_t VICO_PROFILE_COUNT = 5;
 
 /** @brief 一个按键可执行的动作类别。 */
@@ -19,6 +21,7 @@ enum class KeyActionType : uint8_t {
     KEYBOARD = 1,
     CONSUMER = 2,
     FN = 3,
+    VOICE = 4,
 };
 
 /** @brief 可按位组合的 HID 修饰键掩码。 */
@@ -126,11 +129,11 @@ public:
     );
 
 private:
-    KeyBinding profiles_[VICO_PROFILE_COUNT][VICO_KEY_COUNT] = {};
-    KeyBinding pending_[VICO_KEY_COUNT] = {};
+    KeyBinding profiles_[VICO_PROFILE_COUNT][VICO_INPUT_COUNT] = {};
+    KeyBinding pending_[VICO_INPUT_COUNT] = {};
     uint8_t activeProfile_ = 0;
     uint8_t pendingProfile_ = 0xFF;
-    uint8_t pendingMask_ = 0;
+    uint16_t pendingMask_ = 0;
 
     void loadFactoryDefaults();
     bool loadFromNvs();

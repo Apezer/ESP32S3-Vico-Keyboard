@@ -17,7 +17,7 @@ namespace {
 // NVS 存储格式与出厂预设
 // =============================================================================
 constexpr uint32_t STORAGE_MAGIC = 0x5649434F;  // 魔数：“VICO”
-constexpr uint8_t STORAGE_VERSION = 1;
+constexpr uint8_t STORAGE_VERSION = 2;
 constexpr char NVS_NAMESPACE[] = "vico_keys";
 constexpr char NVS_BLOB_KEY[] = "profiles";
 
@@ -25,7 +25,7 @@ struct __attribute__((packed)) ProfileStorage {
     uint32_t magic;
     uint8_t version;
     uint8_t activeProfile;
-    KeyBinding profiles[VICO_PROFILE_COUNT][VICO_KEY_COUNT];
+    KeyBinding profiles[VICO_PROFILE_COUNT][VICO_INPUT_COUNT];
     uint32_t crc;
 };
 
@@ -41,36 +41,40 @@ constexpr KeyBinding fn() {
     return {KeyActionType::FN, MOD_NONE, 0, 0};
 }
 
-const KeyBinding FACTORY_PROFILES[VICO_PROFILE_COUNT][VICO_KEY_COUNT] = {
+constexpr KeyBinding voice() {
+    return {KeyActionType::VOICE, MOD_NONE, 0, 0};
+}
+
+const KeyBinding FACTORY_PROFILES[VICO_PROFILE_COUNT][VICO_INPUT_COUNT] = {
     {
         keyboard(KEY_LEFT_ARROW), keyboard(KEY_DOWN_ARROW),
         keyboard(KEY_RIGHT_ARROW), keyboard(KEY_RETURN),
         keyboard(KEY_BACKSPACE), keyboard(KEY_UP_ARROW),
-        keyboard(0, MOD_CTRL | MOD_GUI), fn(),
+        keyboard(0, MOD_CTRL | MOD_GUI), fn(), voice(),
     },
     {
         keyboard('c', MOD_CTRL), keyboard('v', MOD_CTRL),
         keyboard('z', MOD_CTRL), keyboard('z', MOD_CTRL | MOD_SHIFT),
         keyboard('s', MOD_CTRL), keyboard('f', MOD_CTRL),
-        keyboard('a', MOD_CTRL), fn(),
+        keyboard('a', MOD_CTRL), fn(), voice(),
     },
     {
         consumer(ConsumerAction::PREVIOUS_TRACK), consumer(ConsumerAction::PLAY_PAUSE),
         consumer(ConsumerAction::NEXT_TRACK), consumer(ConsumerAction::MUTE),
         consumer(ConsumerAction::VOLUME_DOWN), consumer(ConsumerAction::VOLUME_UP),
-        consumer(ConsumerAction::STOP), fn(),
+        consumer(ConsumerAction::STOP), fn(), voice(),
     },
     {
         keyboard(KEY_ESC), keyboard(KEY_TAB),
         keyboard('c', MOD_CTRL), keyboard('v', MOD_CTRL),
         keyboard('z', MOD_CTRL), keyboard('p', MOD_CTRL | MOD_SHIFT),
-        keyboard('`', MOD_CTRL), fn(),
+        keyboard('`', MOD_CTRL), fn(), voice(),
     },
     {
         keyboard('d', MOD_GUI), keyboard('e', MOD_GUI),
         keyboard('l', MOD_GUI), keyboard('s', MOD_GUI | MOD_SHIFT),
         keyboard(KEY_TAB, MOD_ALT), keyboard(KEY_ESC, MOD_CTRL | MOD_SHIFT),
-        keyboard(KEY_DELETE), fn(),
+        keyboard(KEY_DELETE), fn(), voice(),
     },
 };
 
@@ -155,12 +159,12 @@ ProfileResult KeyProfileManager::setPendingKey(
     const KeyBinding &nextBinding
 ) {
     if (profileIndex >= VICO_PROFILE_COUNT) return ProfileResult::INVALID_SLOT;
-    if (keyIndex >= VICO_KEY_COUNT) return ProfileResult::INVALID_KEY;
+    if (keyIndex >= VICO_INPUT_COUNT) return ProfileResult::INVALID_KEY;
     if (pendingProfile_ != profileIndex) return ProfileResult::NO_TRANSACTION;
     if (!isValidBinding(nextBinding)) return ProfileResult::INVALID_BINDING;
 
     pending_[keyIndex] = nextBinding;
-    pendingMask_ |= static_cast<uint8_t>(1U << keyIndex);
+    pendingMask_ |= static_cast<uint16_t>(1U << keyIndex);
     return ProfileResult::OK;
 }
 
@@ -171,10 +175,11 @@ ProfileResult KeyProfileManager::commitUpdate(
 ) {
     if (profileIndex >= VICO_PROFILE_COUNT) return ProfileResult::INVALID_SLOT;
     if (pendingProfile_ != profileIndex) return ProfileResult::NO_TRANSACTION;
-    if (pendingMask_ != 0xFF) return ProfileResult::INCOMPLETE;
+    constexpr uint16_t COMPLETE_MASK = (1U << VICO_INPUT_COUNT) - 1U;
+    if (pendingMask_ != COMPLETE_MASK) return ProfileResult::INCOMPLETE;
     if (profileCrc(pending_) != expectedCrc) return ProfileResult::CRC_MISMATCH;
 
-    KeyBinding previous[VICO_KEY_COUNT];
+    KeyBinding previous[VICO_INPUT_COUNT];
     std::memcpy(previous, profiles_[profileIndex], sizeof(previous));
     const uint8_t previousActive = activeProfile_;
 
@@ -226,12 +231,14 @@ bool KeyProfileManager::isValidBinding(const KeyBinding &candidate) {
                 candidate.consumer <= static_cast<uint16_t>(ConsumerAction::EMAIL_READER);
         case KeyActionType::FN:
             return candidate.modifiers == 0 && candidate.keycode == 0 && candidate.consumer == 0;
+        case KeyActionType::VOICE:
+            return candidate.modifiers == 0 && candidate.keycode == 0 && candidate.consumer == 0;
     }
     return false;
 }
 
 uint32_t KeyProfileManager::profileCrc(const KeyBinding *bindings) {
-    return crc32(reinterpret_cast<const uint8_t *>(bindings), sizeof(KeyBinding) * VICO_KEY_COUNT);
+    return crc32(reinterpret_cast<const uint8_t *>(bindings), sizeof(KeyBinding) * VICO_INPUT_COUNT);
 }
 
 // =============================================================================
@@ -252,6 +259,10 @@ void KeyProfileManager::labelForBinding(
     }
     if (binding.action == KeyActionType::NONE) {
         std::snprintf(destination, destinationSize, "--");
+        return;
+    }
+    if (binding.action == KeyActionType::VOICE) {
+        std::snprintf(destination, destinationSize, "MIC");
         return;
     }
     if (binding.action == KeyActionType::CONSUMER) {
@@ -346,7 +357,7 @@ bool KeyProfileManager::loadFromNvs() {
     if (storage.crc != expected) return false;
 
     for (uint8_t profile = 0; profile < VICO_PROFILE_COUNT; ++profile) {
-        for (uint8_t key = 0; key < VICO_KEY_COUNT; ++key) {
+        for (uint8_t key = 0; key < VICO_INPUT_COUNT; ++key) {
             if (!isValidBinding(storage.profiles[profile][key])) return false;
         }
     }
