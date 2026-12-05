@@ -901,6 +901,7 @@ void applyRgbSettings() {
     rbgLedSetBrightness(settings.rgbBrightness);
     rbgLedSetSpeed(settings.rgbSpeed);
     rbgLedSetColor(settings.rgbRed, settings.rgbGreen, settings.rgbBlue);
+    rbgLedSetRandomColor(settings.rgbRandomColor);
     rbgLedSetEnabled(settings.rgbEnabled);
 }
 
@@ -1963,6 +1964,12 @@ void loop() {
         if (raw != key_state[i] && (now - last_change[i]) >= DEBOUNCE_MS) {
             key_state[i] = raw;
             last_change[i] = now;
+            // 空闲态会临时关闭灯带。按下边沿先恢复用户的 RGB 总开关，再触发
+            // 对应灯珠，保证唤醒设备的第一次按键也能显示按键渐隐效果。
+            if (raw) {
+                wakeOled();
+                rbgLedTriggerKey(i);
+            }
             changed = true;
         }
     }
@@ -2095,6 +2102,7 @@ void loop() {
         settings.rgbRed = changedRgb.red;
         settings.rgbGreen = changedRgb.green;
         settings.rgbBlue = changedRgb.blue;
+        settings.rgbRandomColor = changedRgb.randomColor;
         applyRgbSettings();
         rgbSettingsSavePending = true;
         rgbSettingsChangedAt = now;

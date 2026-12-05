@@ -197,18 +197,21 @@ bool OledRuntime::applyPacket(const uint8_t *data, size_t length) {
         return true;
     }
 
-    // RGB_SETTINGS：USB 与 BLE 共用灯效、亮度、速度、总开关和常亮颜色设置。
+    // RGB_SETTINGS：USB 与 BLE 共用灯效、亮度、速度、颜色和随机颜色设置。
     if (data[2] == PACKET_RGB_SETTINGS) {
-        constexpr uint8_t RGB_EFFECT_COUNT = 8;
+        constexpr uint8_t RGB_EFFECT_COUNT = 9;
         const uint8_t effect = data[3];
         const uint8_t brightness = data[4];
         const uint8_t speed = data[5];
         const bool enabled = data[6] != 0;
         if (effect >= RGB_EFFECT_COUNT || brightness < 25 || brightness > 100 ||
-            speed < 50 || speed > 200 || data[6] > 1) {
+            speed < 50 || speed > 200 || data[6] > 1 || data[10] > 1) {
             return false;
         }
-        rgbSettings_ = { effect, brightness, speed, enabled, data[7], data[8], data[9] };
+        rgbSettings_ = {
+            effect, brightness, speed, enabled,
+            data[7], data[8], data[9], data[10] != 0
+        };
         rgbSettingsChanged_ = true;
         return true;
     }

@@ -1,6 +1,6 @@
 /**
  * @file rbg_led.cpp
- * @brief 实现八种非阻塞 WS2812B 灯效及颜色、亮度和速度参数。
+ * @brief 实现九种非阻塞 WS2812B 灯效及颜色、亮度和速度参数。
  */
 
 #include "rbg_led.h"
@@ -19,6 +19,17 @@ static uint8_t speed_percent = 100;
 static bool leds_enabled = true;
 static CRGB solid_color(214, 255, 56);
 static bool solid_color_dirty = true;
+static bool random_key_color = false;
+
+struct ReactiveKeyAnimation {
+    CRGB color = CRGB::Black;
+    uint8_t level = 0;
+};
+
+static ReactiveKeyAnimation reactive_keys[RBG_LED_COUNT];
+// 当前 PCB 的 WS2812B 级联顺序与逻辑 KEY1～KEY8 相同。后续硬件版本若改变
+// 走线，只需调整这张表，不必修改按键扫描或灯效算法。
+static constexpr uint8_t KEY_TO_LED[RBG_LED_COUNT] = {0, 1, 2, 3, 4, 5, 6, 7};
 
 static const char *const EFFECT_NAMES[] = {
     "Rainbow",
@@ -29,6 +40,7 @@ static const char *const EFFECT_NAMES[] = {
     "Solid",
     "Static",
     "Rainbow Breath",
+    "Key Fade",
 };
 
 // =============================================================================
@@ -93,6 +105,13 @@ static CRGB breathingColor(const CRGB &color, uint8_t level) {
         static_cast<uint8_t>(color.g * output_level / 255UL),
         static_cast<uint8_t>(color.b * output_level / 255UL)
     );
+}
+
+static void resetReactiveKeys() {
+    for (uint8_t i = 0; i < RBG_LED_COUNT; ++i) {
+        reactive_keys[i].color = CRGB::Black;
+        reactive_keys[i].level = 0;
+    }
 }
 
 // =============================================================================
@@ -256,6 +275,26 @@ static void effectSolidColor() {
     showLeds();
 }
 
+/**
+ * 每颗灯珠保存独立的颜色和亮度包络。按键扫描只负责把对应灯珠恢复到峰值，
+ * 本函数在主循环中按速度参数逐步衰减，因此不会阻塞 HID 报告发送。
+ */
+static void effectKeyFade() {
+    static unsigned long last_ms = 0;
+    if (!elapsed(last_ms, scaledInterval(18))) return;
+
+    bool changed = false;
+    for (uint8_t i = 0; i < RBG_LED_COUNT; ++i) {
+        ReactiveKeyAnimation &key = reactive_keys[i];
+        if (key.level > 0) {
+            key.level = key.level > 3 ? key.level - 3 : 0;
+            changed = true;
+        }
+        leds[i] = breathingColor(key.color, key.level);
+    }
+    if (changed) showLeds();
+}
+
 typedef void (*EffectFunc)();
 static const EffectFunc EFFECT_FUNCS[] = {
     effectRainbow,
@@ -266,6 +305,7 @@ static const EffectFunc EFFECT_FUNCS[] = {
     effectSolidFade,
     effectSolidColor,
     effectRainbowBreathing,
+    effectKeyFade,
 };
 
 // =============================================================================
@@ -286,6 +326,7 @@ void rbgLedUpdate() {
 
 void rbgLedNextEffect() {
     current_effect = (current_effect + 1) % RBG_EFFECT_COUNT;
+    resetReactiveKeys();
     clearLeds();
 }
 
@@ -293,6 +334,7 @@ void rbgLedSetEffect(uint8_t effect) {
     if (effect >= RBG_EFFECT_COUNT || effect == current_effect) return;
 
     current_effect = effect;
+    resetReactiveKeys();
     clearLeds();
 }
 
@@ -337,6 +379,20 @@ void rbgLedSetColor(uint8_t red, uint8_t green, uint8_t blue) {
     solid_color_dirty = true;
 }
 
+void rbgLedSetRandomColor(bool enabled) {
+    random_key_color = enabled;
+}
+
+void rbgLedTriggerKey(uint8_t keyIndex) {
+    if (!leds_enabled || current_effect != RBG_EFFECT_KEY_FADE || keyIndex >= RBG_LED_COUNT) return;
+
+    ReactiveKeyAnimation &key = reactive_keys[KEY_TO_LED[keyIndex]];
+    key.color = random_key_color
+        ? hsvToRgb(static_cast<uint8_t>(random(0, 256)), 255, 255)
+        : solid_color;
+    key.level = 255;
+}
+
 void rbgLedSetEnabled(bool enabled) {
     if (leds_enabled == enabled) return;
 
@@ -345,6 +401,7 @@ void rbgLedSetEnabled(bool enabled) {
         // 重新打开时由当前灯效绘制完整画面。
         solid_color_dirty = true;
     } else {
+        resetReactiveKeys();
         clearLeds();
     }
 }

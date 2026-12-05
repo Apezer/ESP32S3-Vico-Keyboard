@@ -24,6 +24,7 @@ enum RbgLedEffect : uint8_t {
     RBG_EFFECT_SOLID_FADE,
     RBG_EFFECT_SOLID_COLOR,
     RBG_EFFECT_RAINBOW_BREATHING,
+    RBG_EFFECT_KEY_FADE,
     RBG_EFFECT_COUNT,
 };
 
@@ -45,8 +46,12 @@ uint8_t rbgLedGetBrightness();
 /** @brief 设置动画速度百分比。 */
 void rbgLedSetSpeed(uint8_t percent);
 uint8_t rbgLedGetSpeed();
-/** @brief 设置常亮模式使用的 RGB 颜色。 */
+/** @brief 设置呼吸、常亮和按键渐隐模式共用的用户颜色。 */
 void rbgLedSetColor(uint8_t red, uint8_t green, uint8_t blue);
+/** @brief 设置按键渐隐灯效是否在每次触发时生成随机颜色。 */
+void rbgLedSetRandomColor(bool enabled);
+/** @brief 通知灯效逻辑键被按下；仅按键渐隐模式会消费该事件。 */
+void rbgLedTriggerKey(uint8_t keyIndex);
 /** @brief 总开关；关闭后立即清空灯珠。 */
 void rbgLedSetEnabled(bool enabled);
 bool rbgLedIsEnabled();

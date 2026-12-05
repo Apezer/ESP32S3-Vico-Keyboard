@@ -82,6 +82,7 @@ struct RgbRuntimeSettings {
     uint8_t red = 214;
     uint8_t green = 255;
     uint8_t blue = 56;
+    bool randomColor = false;
 };
 
 /**

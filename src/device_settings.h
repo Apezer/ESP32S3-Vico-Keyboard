@@ -24,6 +24,7 @@ struct __attribute__((packed)) DeviceSettingsData {
     uint8_t rgbRed;
     uint8_t rgbGreen;
     uint8_t rgbBlue;
+    bool rgbRandomColor;
 };
 
 /** 独立于五套按键预设的持久化设备设置。 */
