@@ -56,12 +56,17 @@ RotaryEncoder::ButtonEvent RotaryEncoder::updateButton(uint32_t now) {
     return buttonStable ? ButtonEvent::PRESSED : ButtonEvent::RELEASED;
 }
 
-void RotaryEncoder::discard() {
+void RotaryEncoder::discardRotation() {
     if (!initialized) return;
     portENTER_CRITICAL(&encoderMux);
     pendingSteps = 0;
     decoder.reset(readPhase());
     portEXIT_CRITICAL(&encoderMux);
+}
+
+void RotaryEncoder::discard() {
+    if (!initialized) return;
+    discardRotation();
     buttonRaw = buttonStable = digitalRead(PIN_SWITCH) == LOW;
     buttonChangedAt = millis();
 }

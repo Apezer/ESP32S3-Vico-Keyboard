@@ -14,7 +14,7 @@ namespace VicoFirmwareVersion {
 
 constexpr uint8_t MAJOR = 1;
 constexpr uint8_t MINOR = 0;
-constexpr uint8_t PATCH = 10;
-constexpr const char *TEXT = "1.0.10";
+constexpr uint8_t PATCH = 11;
+constexpr const char *TEXT = "1.0.11";
 
 }  // namespace VicoFirmwareVersion

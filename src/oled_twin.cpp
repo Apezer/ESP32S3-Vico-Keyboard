@@ -96,6 +96,13 @@ void OledTwinTransport::captureFrame(const uint8_t *frame, size_t length) {
     latestFramePending_ = true;
 }
 
+bool OledTwinTransport::sendInputState(const uint8_t *payload) {
+    // 与键盘和 OLED 共用端点，忙时由主循环下次重试，不阻塞 HID 输入。
+    if (!voiceReady() || controlPacketPending_ || !tud_hid_ready() ||
+        millis() - lastReportAt_ < REPORT_INTERVAL_MS) return false;
+    return sendPacket(Command::INPUT_STATE, payload, 3);
+}
+
 void OledTwinTransport::update(bool usbMounted) {
     if (!started_ || !usbMounted) return;
 

@@ -58,6 +58,7 @@ public:
 
     /** 键盘本地切换预设后，将主动状态事件加入队列。 */
     void notifyActiveProfileChanged();
+    bool sendInputState(const uint8_t *payload);
     /** @brief 键盘本地切换 OLED 页面后，将主动状态事件加入队列。 */
     void notifyRuntimeSettingsChanged(OledPage page, bool autoClaude);
     /** @brief 更新握手信息，并在USB端点启动后向软件推送最新电池状态。 */
@@ -93,6 +94,7 @@ private:
         RUNTIME_SETTINGS_CHANGED = 0x92,
         BATTERY_STATUS_CHANGED = 0x93,
         VOICE_PACKET = 0x94,
+        INPUT_STATE = 0x95,
     };
 
     /** @brief 一帧 1024 字节 OLED 数据的分片发送状态。 */

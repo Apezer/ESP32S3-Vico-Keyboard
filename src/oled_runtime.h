@@ -152,6 +152,7 @@ public:
     void notifyActiveProfileChanged();
     /** @brief 配套软件已经订阅语音会话且 GATT 通道有效时返回 true。 */
     bool voiceReady() const { return tx_ != nullptr && voiceSessionActive_; }
+    bool sendInputState(const uint8_t *payload);
     /** @brief 使用当前协商 MTU 尽可能发送一份语音包。 */
     void updateBleVoice(uint32_t now);
 

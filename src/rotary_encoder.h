@@ -24,6 +24,8 @@ void begin();
 int8_t takeSteps();
 /** 连续稳定 25ms 后报告按下或松开边沿，长按期间不会重复。 */
 ButtonEvent updateButton(uint32_t now);
-/** 模式切换/断线时丢弃旧输入，防止重连后补发。 */
+/** 仅清空旋转步数和未完成的相位，不影响按压消抖。 */
+void discardRotation();
+/** 初始化、模式切换或休眠时重置全部输入，调用方须同步清理按压状态。 */
 void discard();
 }

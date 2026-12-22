@@ -67,7 +67,7 @@ bool VoiceCapture::ensureMicrophone() {
     return true;
 }
 
-bool VoiceCapture::start(uint32_t now, bool transportReady) {
+bool VoiceCapture::start(uint32_t now, bool transportReady, uint8_t triggerKey) {
     if (state_ != State::IDLE) return false;
     if (!transportReady) {
         abort(ErrorCode::TRANSPORT_UNAVAILABLE);
@@ -85,6 +85,7 @@ bool VoiceCapture::start(uint32_t now, bool transportReady) {
     // USB 与 BLE 共用 512 KB 队列，可容纳约 16.38 秒 PCM，覆盖最长 15 秒录音。
     resetStream();
     startedAt_ = now;
+    triggerKey_ = triggerKey;
     ++sessionId_;
     if (sessionId_ == 0) ++sessionId_;
 
@@ -196,6 +197,8 @@ bool VoiceCapture::buildNextPacket(uint8_t *destination, size_t capacity, size_t
         destination[7] = MAX_SECONDS;
         destination[8] = 0;  // 编码 0：PCM16 LE 单声道。
         length = 9;
+        // 追加可选的物理键号，旧版软件仍读取前九字节；音频分片格式不变。
+        if (capacity >= 10 && triggerKey_) destination[length++] = triggerKey_;
         return true;
     }
     if (state_ == State::STOP_NOTICE) {

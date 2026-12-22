@@ -59,6 +59,7 @@
 #include "power_manager.h"
 #include "rbg_led.h"
 #include "rotary_encoder.h"
+#include "input_feedback.h"
 #include "settings_menu_animation.h"
 #include "voice_capture.h"
 
@@ -124,6 +125,9 @@ static ConsumerAction encoderMediaAction = ConsumerAction::NONE;
 static int8_t encoderVolumeSteps = 0;
 static uint32_t encoderMediaAt = 0;
 static bool encoderButtonHeld = false;
+static InputFeedback inputFeedback;
+static int8_t feedbackSteps = 0;
+static bool feedbackKnob = false;
 // 语音结束时仍按住的物理键必须先松开，不能在恢复扫描后补发旧按键。
 static bool voiceSuppressKeysUntilRelease = false;
 // 记录启动按住说话的输入。0～7 为 KEY1～KEY8，8 为旋钮按压。
@@ -248,6 +252,9 @@ void updateOledSleep(unsigned long now) {
 }
 
 void resetKeyTracking() {
+    inputFeedback.reset();
+    feedbackSteps = 0;
+    feedbackKnob = false;
     encoderMediaAction = ConsumerAction::NONE;
     encoderVolumeSteps = 0;
     encoderButtonHeld = false;
@@ -556,7 +563,8 @@ void startVoiceFromInput(uint8_t inputIndex, uint32_t now) {
     // 即使接收端或麦克风尚未就绪，也要消费本次按压直到全部释放，避免用户
     // 一直按住时每隔错误提示周期重复启动失败的语音会话。
     voiceSuppressKeysUntilRelease = true;
-    if (voiceCapture.start(now, voiceTransportReady())) {
+    inputFeedback.reset();
+    if (voiceCapture.start(now, voiceTransportReady(), inputIndex + 1)) {
         voiceTriggerInput = static_cast<int8_t>(inputIndex);
         voiceKeyReleaseStartedAt = 0;
     }
@@ -599,6 +607,10 @@ void updateVoiceKeyRelease(uint32_t now) {
 void updateEncoderMedia(uint32_t now) {
     const int8_t steps = RotaryEncoder::takeSteps();
     const RotaryEncoder::ButtonEvent buttonEvent = RotaryEncoder::updateButton(now);
+    feedbackSteps = steps;
+    if (buttonEvent != RotaryEncoder::ButtonEvent::NONE) {
+        feedbackKnob = buttonEvent == RotaryEncoder::ButtonEvent::PRESSED;
+    }
     if (steps != 0 || buttonEvent != RotaryEncoder::ButtonEvent::NONE) wakeOled();
 
     if (voiceCapture.active()) {
@@ -668,7 +680,8 @@ void updateEncoderMedia(uint32_t now) {
         }
         encoderVolumeSteps = 0;
         encoderMediaAction = ConsumerAction::NONE;
-        RotaryEncoder::discard();
+        // 只丢弃旋转输入。重置按压消抖会吞掉松开事件，导致主机一直收到音量长按。
+        RotaryEncoder::discardRotation();
         return;
     }
 
@@ -1902,6 +1915,25 @@ void setup() {
 // 执行顺序经过刻意安排：先推进灯效和连接状态，再扫描/发送按键，之后才绘制
 // OLED 和发送数字孪生分片，使显示与后台通信不会抢在键盘输入之前。
 
+/** 完成 HID 派发后再发送一份物理快照；录音期间由语音协议接管。 */
+static void updateInputFeedback(uint32_t now) {
+    if (voiceCapture.active() || !voiceTransportReady()) {
+        inputFeedback.reset();
+        return;
+    }
+    uint8_t mask = 0;
+    for (uint8_t i = 0; i < NUM_KEYS; ++i) {
+        if (key_state[i]) mask |= 1U << i;
+    }
+    inputFeedback.sample(now, mask, feedbackKnob, feedbackSteps);
+    const auto *report = inputFeedback.front();
+    if (!report) return;
+    const uint8_t payload[] = {report->keys, report->knob, report->delta};
+    const bool sent = keyboard_mode == KeyboardMode::USB
+        ? oledTwin.sendInputState(payload) : oledRuntime.sendInputState(payload);
+    if (sent) inputFeedback.sent();
+}
+
 /** @brief 非阻塞调度连接、按键、设置、OLED、RGB 和数字孪生任务。 */
 void loop() {
     // 语音会话期间冻结拨片切换，避免传输中途销毁当前 USB/BLE 接口。
@@ -2039,6 +2071,7 @@ void loop() {
 
     // 旋钮唤醒可能刷新活动时间，重新取时避免后续休眠计算使用较早的 now。
     now = millis();
+    updateInputFeedback(now);
 
     // 按键扫描和HID发送完成后再做低频ADC采样，避免电池测量增加输入路径延迟。
     // 只有百分比、有效状态或至少10mV的显示值变化时，才刷新OLED和通知主机。

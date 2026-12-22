@@ -49,7 +49,7 @@ public:
      * @param now 当前毫秒计数。
      * @param transportReady USB/BLE 接收端是否已就绪。
      */
-    bool start(uint32_t now, bool transportReady);
+    bool start(uint32_t now, bool transportReady, uint8_t triggerKey = 0);
     /** @brief 旋钮松开时停止采样，并排空仍在缓冲区中的音频。 */
     bool stop(uint32_t now);
     /** @brief 非阻塞读取一块已经到达 I2S DMA 的数据。 */
@@ -94,6 +94,7 @@ private:
     uint32_t runningCrc_ = 0xFFFFFFFFu;
     uint32_t finalCrc_ = 0;
     uint16_t sessionId_ = 0;
+    uint8_t triggerKey_ = 0;
     uint32_t startedAt_ = 0;
     uint32_t stoppedAt_ = 0;
     uint32_t lastLevelAt_ = 0;

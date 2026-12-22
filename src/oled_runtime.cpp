@@ -409,6 +409,14 @@ void OledRuntime::notifyActiveProfileChanged() {
     notifyProfilePacket(PROFILE_ACTIVE_CHANGED, payload, sizeof(payload));
 }
 
+bool OledRuntime::sendInputState(const uint8_t *payload) {
+    // 使用已登记的配套软件连接，不向其他 HID 主机广播物理输入。
+    const uint16_t handle = voiceConnectionHandle_;
+    if (!voiceReady() || handle == BLE_HS_CONN_HANDLE_NONE) return false;
+    const uint8_t packet[] = {PROFILE_MAGIC, PROFILE_VERSION, 0x95, payload[0], payload[1], payload[2]};
+    return tx_->notify(packet, sizeof(packet), handle);
+}
+
 void OledRuntime::updateBleVoice(uint32_t now) {
     if (!voiceReady() || voiceCapture_ == nullptr || !voiceCapture_->active() ||
         now - lastVoicePacketAt_ < 1) return;
