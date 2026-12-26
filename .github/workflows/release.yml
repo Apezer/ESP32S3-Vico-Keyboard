@@ -3,6 +3,9 @@ name: Publish firmware release
 on:
   push:
     tags: ["v*"]
+    branches: [main]
+    paths: ["releases/current"]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -10,24 +13,35 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    concurrency: publish-firmware
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Verify and publish the same images as VicoDeck
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
+          # 首次添加工作流或标签事件遗漏时，可从 main 补发已推送的标签。
+          # 只使用标签中的清单与说明，不从 main 覆盖已发布的版本。
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version=$(cat releases/current)
+          fi
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 0
+          tag="v$version"
+          git rev-parse --verify "refs/tags/$tag^{commit}"
+          if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
           manifest="releases/$version"
-          [[ -f "$manifest/SHA256SUMS" ]] || exit 0
+          git restore --source="refs/tags/$tag" -- "$manifest/SHA256SUMS" "$manifest/notes.md"
           assets=(bootloader.bin partitions.bin boot_app0.bin firmware.bin libopus.txt)
           for file in "${assets[@]}"; do
             curl --fail --silent --show-error --retry 3 --max-time 90 \
               "https://update.zheng2005.xyz/firmware/$version/$file" -o "$file"
           done
           sha256sum "${assets[@]}" | diff - "$manifest/SHA256SUMS"
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Vico Keyboard $version" \
+          gh release create "$tag" --verify-tag --title "Vico Keyboard $version" \
             --notes-file "$manifest/notes.md" "${assets[@]}"
