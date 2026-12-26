@@ -564,7 +564,8 @@ void startVoiceFromInput(uint8_t inputIndex, uint32_t now) {
     // 一直按住时每隔错误提示周期重复启动失败的语音会话。
     voiceSuppressKeysUntilRelease = true;
     inputFeedback.reset();
-    if (voiceCapture.start(now, voiceTransportReady(), inputIndex + 1)) {
+    const bool opus = keyboard_mode != KeyboardMode::USB && oledRuntime.voiceOpusRequested();
+    if (voiceCapture.start(now, voiceTransportReady(), inputIndex + 1, opus)) {
         voiceTriggerInput = static_cast<int8_t>(inputIndex);
         voiceKeyReleaseStartedAt = 0;
     }

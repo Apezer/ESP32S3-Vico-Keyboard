@@ -67,7 +67,7 @@ bool VoiceCapture::ensureMicrophone() {
     return true;
 }
 
-bool VoiceCapture::start(uint32_t now, bool transportReady, uint8_t triggerKey) {
+bool VoiceCapture::start(uint32_t now, bool transportReady, uint8_t triggerKey, bool requestOpus) {
     if (state_ != State::IDLE) return false;
     if (!transportReady) {
         abort(ErrorCode::TRANSPORT_UNAVAILABLE);
@@ -84,6 +84,10 @@ bool VoiceCapture::start(uint32_t now, bool transportReady, uint8_t triggerKey) 
 
     // USB 与 BLE 共用 512 KB 队列，可容纳约 16.38 秒 PCM，覆盖最长 15 秒录音。
     resetStream();
+    // 仅在发送开始包之前允许回退到 PCM，禁止在同一录音中混用两种格式。
+    opus_ = requestOpus && VoiceOpus::begin(delaySamples_);
+    samples_ = frameUsed_ = 0;
+    stopPending_ = false;
     startedAt_ = now;
     triggerKey_ = triggerKey;
     ++sessionId_;
@@ -108,10 +112,23 @@ bool VoiceCapture::stop(uint32_t now) {
 }
 
 void VoiceCapture::finishCapture(uint32_t now) {
+    // 先补齐编码延迟，再补到整帧；停止包只报告实际采集的样本数。
+    if (opus_ && samples_) {
+        const size_t padding = delaySamples_ +
+            (VoiceOpus::SAMPLES - (frameUsed_ + delaySamples_) % VoiceOpus::SAMPLES) % VoiceOpus::SAMPLES;
+        for (size_t i = 0; i < padding; ++i) {
+            if (!enqueueSample(0)) {
+                abort(ErrorCode::ENCODING_FAILED);
+                return;
+            }
+        }
+    }
+    if (!recording()) return;
     stoppedAt_ = now;
     finalCrc_ = ~runningCrc_;
     levelPercent_ = 0;
-    state_ = State::STOP_NOTICE;
+    stopPending_ = state_ == State::START_NOTICE;
+    if (!stopPending_) state_ = State::STOP_NOTICE;
     displayDirty_ = true;
 }
 
@@ -135,15 +152,16 @@ void VoiceCapture::update(uint32_t now) {
 
     const size_t sampleCount = bytesRead / sizeof(rawSamples[0]);
     int16_t peak = 0;
-    for (size_t index = 0; index < sampleCount; ++index) {
+    for (size_t index = 0; index < sampleCount && samples_ < SAMPLE_RATE * MAX_SECONDS; ++index) {
         // INMP441 的有效 24 bit 位于 32 bit 时隙中；沿用实机验证过的缩放方式。
         int32_t converted = rawSamples[index] >> 14;
         converted = constrain(converted, static_cast<int32_t>(INT16_MIN), static_cast<int32_t>(INT16_MAX));
         const int16_t sample = static_cast<int16_t>(converted);
         if (!enqueueSample(sample)) {
-            abort(ErrorCode::BUFFER_OVERFLOW);
+            abort(opus_ ? ErrorCode::ENCODING_FAILED : ErrorCode::BUFFER_OVERFLOW);
             return;
         }
+        ++samples_;
         const int16_t magnitude = sample == INT16_MIN ? INT16_MAX : abs(sample);
         if (magnitude > peak) peak = magnitude;
     }
@@ -153,23 +171,35 @@ void VoiceCapture::update(uint32_t now) {
         levelPercent_ = static_cast<uint8_t>(min(100, (static_cast<int32_t>(peak) * 100) / 12000));
         displayDirty_ = true;
     }
-    if (now - startedAt_ >= MAX_SECONDS * 1000UL) finishCapture(now);
+    if (samples_ >= SAMPLE_RATE * MAX_SECONDS || now - startedAt_ >= MAX_SECONDS * 1000UL) finishCapture(now);
 }
 
 bool VoiceCapture::enqueueSample(int16_t sample) {
-    if (VOICE_RING_BYTES - queuedBytes_ < sizeof(sample)) return false;
+    if (opus_) {
+        frame_[frameUsed_++] = sample;
+        if (frameUsed_ < VoiceOpus::SAMPLES) return true;
+        frameUsed_ = 0;
+        uint8_t packet[VoiceOpus::BYTES];
+        return VoiceOpus::encode(frame_, packet) && enqueueBytes(packet, sizeof(packet));
+    }
 
     const uint8_t bytes[] = {
         static_cast<uint8_t>(sample & 0xFF),
         static_cast<uint8_t>((static_cast<uint16_t>(sample) >> 8) & 0xFF),
     };
-    for (uint8_t value : bytes) {
-        voiceRing_[writeOffset_] = value;
+    return enqueueBytes(bytes, sizeof(bytes));
+}
+
+// 偏移、长度、校验都使用线上实际传输的字节，不对有损解码结果做 CRC。
+bool VoiceCapture::enqueueBytes(const uint8_t *bytes, size_t count) {
+    if (VOICE_RING_BYTES - queuedBytes_ < count) return false;
+    for (size_t i = 0; i < count; ++i) {
+        voiceRing_[writeOffset_] = bytes[i];
         writeOffset_ = (writeOffset_ + 1) % VOICE_RING_BYTES;
     }
-    queuedBytes_ += sizeof(sample);
-    producedBytes_ += sizeof(sample);
-    runningCrc_ = updateCrc32(runningCrc_, bytes, sizeof(bytes));
+    queuedBytes_ += count;
+    producedBytes_ += count;
+    runningCrc_ = updateCrc32(runningCrc_, bytes, count);
     return true;
 }
 
@@ -195,19 +225,27 @@ bool VoiceCapture::buildNextPacket(uint8_t *destination, size_t capacity, size_t
         destination[2] = static_cast<uint8_t>(PacketType::RECORDING_STARTED);
         writeUint16(destination + 5, SAMPLE_RATE);
         destination[7] = MAX_SECONDS;
-        destination[8] = 0;  // 编码 0：PCM16 LE 单声道。
+        destination[8] = opus_ ? 1 : 0;
+        if (opus_) {
+            if (capacity < 12) return false;
+            destination[9] = triggerKey_;
+            writeUint16(destination + 10, delaySamples_);
+            length = 12;
+            return true;
+        }
         length = 9;
         // 追加可选的物理键号，旧版软件仍读取前九字节；音频分片格式不变。
         if (capacity >= 10 && triggerKey_) destination[length++] = triggerKey_;
         return true;
     }
     if (state_ == State::STOP_NOTICE) {
-        if (capacity < 15) return false;
+        if (capacity < (opus_ ? 19 : 15)) return false;
         destination[2] = static_cast<uint8_t>(PacketType::RECORDING_STOPPED);
         writeUint32(destination + 5, producedBytes_);
         writeUint32(destination + 9, finalCrc_);
         writeUint16(destination + 13, SAMPLE_RATE);
-        length = 15;
+        if (opus_) writeUint32(destination + 15, samples_);
+        length = opus_ ? 19 : 15;
         return true;
     }
     if ((state_ == State::RECORDING || state_ == State::DRAINING) && queuedBytes_ > 0) {
@@ -239,7 +277,7 @@ bool VoiceCapture::buildNextPacket(uint8_t *destination, size_t capacity, size_t
 
 void VoiceCapture::markPacketSent(size_t packetLength) {
     if (state_ == State::START_NOTICE) {
-        state_ = State::RECORDING;
+        state_ = stopPending_ ? State::STOP_NOTICE : State::RECORDING;
         return;
     }
     if (state_ == State::STOP_NOTICE) {

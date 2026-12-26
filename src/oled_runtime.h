@@ -152,6 +152,7 @@ public:
     void notifyActiveProfileChanged();
     /** @brief 配套软件已经订阅语音会话且 GATT 通道有效时返回 true。 */
     bool voiceReady() const { return tx_ != nullptr && voiceSessionActive_; }
+    bool voiceOpusRequested() const { return voiceReady() && voiceOpus_; }
     bool sendInputState(const uint8_t *payload);
     /** @brief 使用当前协商 MTU 尽可能发送一份语音包。 */
     void updateBleVoice(uint32_t now);
@@ -201,6 +202,7 @@ private:
     VoiceCapture *voiceCapture_ = nullptr;
     bool profileChanged_ = false;
     bool voiceSessionActive_ = false;
+    bool voiceOpus_ = false;
     uint16_t voiceConnectionHandle_ = BLE_HS_CONN_HANDLE_NONE;
     uint16_t voiceMtu_ = 23;
     uint32_t lastVoicePacketAt_ = 0;

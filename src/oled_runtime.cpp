@@ -138,6 +138,8 @@ bool OledRuntime::applyPacket(const uint8_t *data, size_t length) {
     }
 
     if (data[2] == PACKET_VOICE_SESSION) {
+        // 仅本次订阅有效；旧版客户端的保留字节为零。
+        voiceOpus_ = data[3] && data[4] == 1;
         voiceSessionActive_ = data[3] != 0;
         if (!voiceSessionActive_ && voiceCapture_ != nullptr && voiceCapture_->active()) {
             voiceCapture_->abort(VoiceCapture::ErrorCode::TRANSPORT_UNAVAILABLE);

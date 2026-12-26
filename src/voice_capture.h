@@ -9,6 +9,7 @@
  */
 
 #include <Arduino.h>
+#include "voice_opus.h"
 
 class VoiceCapture {
 public:
@@ -40,6 +41,7 @@ public:
         BUFFER_OVERFLOW = 2,
         TRANSPORT_UNAVAILABLE = 3,
         MEMORY_UNAVAILABLE = 4,
+        ENCODING_FAILED = 5,
     };
 
     /** @brief 准备录音模块；I2S 驱动延迟到第一次录音时安装。 */
@@ -49,7 +51,7 @@ public:
      * @param now 当前毫秒计数。
      * @param transportReady USB/BLE 接收端是否已就绪。
      */
-    bool start(uint32_t now, bool transportReady, uint8_t triggerKey = 0);
+    bool start(uint32_t now, bool transportReady, uint8_t triggerKey = 0, bool requestOpus = false);
     /** @brief 旋钮松开时停止采样，并排空仍在缓冲区中的音频。 */
     bool stop(uint32_t now);
     /** @brief 非阻塞读取一块已经到达 I2S DMA 的数据。 */
@@ -64,7 +66,7 @@ public:
 
     bool active() const { return state_ != State::IDLE; }
     bool recording() const {
-        return state_ == State::START_NOTICE || state_ == State::RECORDING;
+        return (state_ == State::START_NOTICE && !stopPending_) || state_ == State::RECORDING;
     }
     State state() const { return state_; }
     uint8_t levelPercent() const { return levelPercent_; }
@@ -100,10 +102,17 @@ private:
     uint32_t lastLevelAt_ = 0;
     uint8_t levelPercent_ = 0;
     bool displayDirty_ = false;
+    bool opus_ = false;
+    bool stopPending_ = false;
+    uint16_t delaySamples_ = 0;
+    uint32_t samples_ = 0;
+    size_t frameUsed_ = 0;
+    int16_t frame_[VoiceOpus::SAMPLES] = {};
 
     bool ensureMicrophone();
     bool ensureVoiceRing();
     bool enqueueSample(int16_t sample);
+    bool enqueueBytes(const uint8_t *bytes, size_t count);
     void finishCapture(uint32_t now);
     void resetStream();
     static uint32_t updateCrc32(uint32_t crc, const uint8_t *data, size_t length);
