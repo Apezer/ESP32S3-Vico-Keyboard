@@ -10,10 +10,11 @@
 
 #include <Arduino.h>
 #include "voice_opus.h"
+#include "microphone.h"
 
 class VoiceCapture {
 public:
-    static constexpr uint32_t SAMPLE_RATE = 16000;
+    static constexpr uint32_t SAMPLE_RATE = Microphone::SAMPLE_RATE;
     static constexpr uint8_t MAX_SECONDS = 15;
     static constexpr uint8_t PACKET_MAGIC = 0xA6;
     static constexpr uint8_t PROTOCOL_VERSION = 2;
@@ -76,15 +77,11 @@ public:
     bool takeDisplayDirty();
 
 private:
-    static constexpr uint8_t MIC_SD_PIN = 39;
-    static constexpr uint8_t MIC_SCK_PIN = 40;
-    static constexpr uint8_t MIC_WS_PIN = 41;
     static constexpr size_t VOICE_RING_BYTES = 512 * 1024;
     static constexpr size_t CHUNK_HEADER_BYTES = 9;
 
     State state_ = State::IDLE;
     ErrorCode error_ = ErrorCode::MICROPHONE_UNAVAILABLE;
-    bool microphoneReady_ = false;
     // I2S DMA 必须留在内部 RAM；USB/BLE 共用的软件队列放入 PSRAM。
     // 缓冲区在首次录音时分配并持续复用，避免反复申请造成内存碎片。
     uint8_t *voiceRing_ = nullptr;
@@ -109,7 +106,6 @@ private:
     size_t frameUsed_ = 0;
     int16_t frame_[VoiceOpus::SAMPLES] = {};
 
-    bool ensureMicrophone();
     bool ensureVoiceRing();
     bool enqueueSample(int16_t sample);
     bool enqueueBytes(const uint8_t *bytes, size_t count);

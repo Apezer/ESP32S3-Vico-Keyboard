@@ -1,0 +1,33 @@
+name: Publish firmware release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify and publish the same images as VicoDeck
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 0
+          manifest="releases/$version"
+          [[ -f "$manifest/SHA256SUMS" ]] || exit 0
+          assets=(bootloader.bin partitions.bin boot_app0.bin firmware.bin libopus.txt)
+          for file in "${assets[@]}"; do
+            curl --fail --silent --show-error --retry 3 --max-time 90 \
+              "https://update.zheng2005.xyz/firmware/$version/$file" -o "$file"
+          done
+          sha256sum "${assets[@]}" | diff - "$manifest/SHA256SUMS"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Vico Keyboard $version" \
+            --notes-file "$manifest/notes.md" "${assets[@]}"

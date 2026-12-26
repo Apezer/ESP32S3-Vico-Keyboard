@@ -4,6 +4,7 @@
  */
 
 #include "oled_twin.h"
+#include "usb_microphone.h"
 #include "firmware_version.h"
 
 #include <cstring>
@@ -76,6 +77,9 @@ void OledTwinTransport::notifyBatteryChanged(uint8_t percent, uint16_t millivolt
 }
 
 void OledTwinTransport::resetSession() {
+    nativeReady_ = false;
+    nativeTrigger_ = 0;
+    sentNativePress_ = false;
     subscribed_ = false;
     controlPacketPending_ = false;
     profileEventPending_ = false;
@@ -103,7 +107,38 @@ bool OledTwinTransport::sendInputState(const uint8_t *payload) {
     return sendPacket(Command::INPUT_STATE, payload, 3);
 }
 
+// 原生模式下只发送按住说话的控制信号，音频由 Windows 打开的 UAC 端点传输。
+bool OledTwinTransport::startNativeVoice(uint8_t trigger) {
+    if (!voiceReady() || !nativeReady_) return false;
+    if (!nativeTrigger_ && !restartAt_) {
+        nativeTrigger_ = trigger;
+        ++nativeSequence_;
+    }
+    return true;
+}
+
+ProfileResult OledTwinTransport::configureUsbMic(bool enabled) {
+    if (restartPending() || nativeTrigger_ || (voiceCapture_ && voiceCapture_->active()) ||
+        (animation_ && animation_->uploadActive())) {
+        return ProfileResult::BUSY;
+    }
+    if (enabled == UsbMicrophone::configured() &&
+        (!started_ || enabled == UsbMicrophone::enabled())) return ProfileResult::OK;
+    if (!UsbMicrophone::saveEnabled(enabled)) return ProfileResult::STORAGE_ERROR;
+
+    // 从未启动过 USB 时，首次 USB.begin() 会直接采用新设置。否则即使已切回
+    // 蓝牙，TinyUSB 仍会复用旧描述符，必须重启才能增删音频接口。
+    if (micChangeNeedsRestart()) restartAt_ = millis() + 400;
+    return ProfileResult::OK;
+}
+
 void OledTwinTransport::update(bool usbMounted) {
+    // 先留出 HID 应答时间，再重新枚举整套 USB 描述符。
+    if (restartAt_ && static_cast<int32_t>(millis() - restartAt_) >= 0) {
+        tud_disconnect();
+        delay(100);
+        ESP.restart();
+    }
     if (!started_ || !usbMounted) return;
 
     // 语音会话独占 Vendor HID 输入报告。其间不读取配置命令，也不发送
@@ -115,7 +150,7 @@ void OledTwinTransport::update(bool usbMounted) {
         return;
     }
 
-    processHostCommand();
+    if (!controlPacketPending_ && !restartAt_) processHostCommand();
 
     // TinyUSB 只公开一个共享 HID 端点。等待端点就绪可避免阻塞式重试，
     // 并让键盘报告保持最高优先级。
@@ -124,6 +159,18 @@ void OledTwinTransport::update(bool usbMounted) {
 
     if (controlPacketPending_) {
         sendControlPacket();
+        return;
+    }
+
+    // 发送失败时下一轮重试；按住期间的心跳让主机在掉线时能及时释放麦克风。
+    if (nativeReady_ && (sentNativePress_ != (nativeTrigger_ != 0) ||
+        (nativeTrigger_ && (sentNativeSequence_ != nativeSequence_ || millis() - nativeSentAt_ >= 500)))) {
+        const uint8_t event[] = {nativeTrigger_, nativeSequence_};
+        if (sendPacket(Command::NATIVE_VOICE, event, sizeof(event))) {
+            sentNativePress_ = nativeTrigger_ != 0;
+            sentNativeSequence_ = nativeSequence_;
+            nativeSentAt_ = millis();
+        }
         return;
     }
 
@@ -172,11 +219,26 @@ void OledTwinTransport::processHostCommand() {
         case Command::DISPLAY_SUBSCRIBE:
             if (payloadLength >= 1) {
                 subscribed_ = packet[2] != 0;
+                // 旧版软件只发一个字节，继续走原来的 PCM 分片通道。
+                nativeReady_ = subscribed_ && payloadLength >= 2 && packet[3] == 1 && UsbMicrophone::enabled();
+                if (!nativeReady_) {
+                    nativeTrigger_ = 0;
+                    sentNativePress_ = false;
+                }
                 txState_ = TxState::IDLE;
                 txOffset_ = 0;
                 if (subscribed_) latestFramePending_ = true;
             }
             break;
+
+        case Command::SET_USB_MIC: {
+            ProfileResult result = ProfileResult::INVALID_BINDING;
+            if (subscribed_ && payloadLength == 2 && packet[2] == 1 && packet[3] <= 1) {
+                result = configureUsbMic(packet[3] != 0);
+            }
+            queueCommandAck(command, result, 0xff);
+            break;
+        }
 
         case Command::PROFILE_BEGIN: {
             ProfileResult result = ProfileResult::INVALID_BINDING;
@@ -293,7 +355,7 @@ void OledTwinTransport::queueHelloAck() {
     constexpr uint8_t profileCrcOffset = 13;
     constexpr uint8_t batteryOffset = profileCrcOffset + VICO_PROFILE_COUNT * 4;
     constexpr uint8_t animationOffset = batteryOffset + 3;
-    uint8_t payload[animationOffset + 14] = {
+    uint8_t payload[animationOffset + 15] = {
         PROTOCOL_VERSION,
         DISPLAY_WIDTH,
         DISPLAY_HEIGHT,
@@ -329,6 +391,7 @@ void OledTwinTransport::queueHelloAck() {
         payload + animationOffset + 10,
         animation_ != nullptr ? animation_->storedCrc() : 0
     );
+    payload[animationOffset + 14] = 0x80 | (UsbMicrophone::enabled() ? 1 : 0);
 
     std::memset(controlPacket_, 0, REPORT_BYTES);
     controlPacket_[0] = static_cast<uint8_t>(Command::HELLO_ACK);

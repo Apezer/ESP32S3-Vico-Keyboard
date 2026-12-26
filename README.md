@@ -158,10 +158,45 @@ INMP441 的 `L/R` 接 GND，电源和逻辑电平使用 3.3V。EC11 公共端 C�
 - 自定义 GATT 服务负责配套软件配置、状态、OLED 图像和语音数据。
 - HID 已连接后固件仍保持可发现能力，使配套软件能够建立自定义 GATT 连接。
 
-## 语音输入流程
+## USB 原生麦克风
+
+默认关闭，开关保存在键盘 NVS，断电后保留。以下两个入口修改的是同一个设置：
+
+- **小键盘**：同时按 KEY4 + KEY8，松开后旋转旋钮或用 KEY6 / KEY2 选中主菜单的
+  `USB MIC OFF` 或 `USB MIC ON`（当前设置），按 KEY4 打开确认弹窗。标题显示
+  `ENABLE USB MIC?` 或 `DISABLE USB MIC?`，默认选中 `CANCEL`。
+  用旋钮或方向键选择右侧按钮，按 KEY4 确认；按 KEY5 直接返回。
+- **VicoDeck**：通过 USB 连接，在「语音识别 → Windows 原生麦克风」切换。
+
+右侧按钮为 `SAVE` 时只保存设置，下一次进入 USB 模式生效。
+如果本次开机已启动过 USB，即使拨回了蓝牙，右侧按钮也会显示 `RESTART`。
+切换会改变 USB 设备描述符，需要重启小键盘，让 Windows 重新识别设备。
+重启会短暂中断连接，请先结束通话、录音及配置传输。
+从软件切换时 VicoDeck 会尝试重连；从键盘切换且未开启自动连接时，请手动重连以回读状态。
+
+开启时，USB 键盘、多媒体、配置 HID 和 UAC 2.0 麦克风共存。蓝牙模式不提供 USB 音频。
+
+在 Windows「设置 → 系统 → 声音 → 输入」可选择 Vico Keyboard Microphone。
+系统录音机、会议等应用可独立使用它，不需要 VicoDeck 常驻或按住旋钮。
+**松开旋钮只停止 VicoDeck 本次录音，不会将其他应用静音。**
+
+## VicoDeck 按住说话流程
 
 语音识别不是在 ESP32-S3 上运行。固件只负责采集和传输，配套软件负责组装音频、
 调用用户配置的云端语音识别 API，并把识别结果输入到当前文本框。
+
+VicoDeck 根据连接和握手自动选择通道：
+
+| 当前状态 | 按住说话时的音频路径 |
+| --- | --- |
+| USB 原生麦克风已开启，软件识别到唯一设备 | UAC 直接采集，HID 仅发送触发键、心跳、松开；无需大容量 PSRAM 录音缓存，按键、OLED 和配置同步继续工作 |
+| USB 原生麦克风关闭、未枚举或旧版握手 | USB Vendor HID 发送 PCM 分片 |
+| 蓝牙 | BLE GATT 优先传输 Opus |
+
+原生模式不会自动改用电脑的默认麦克风。VicoDeck 打开指定的音频输入，松开后将录音封装为 WAV，
+沿用云端识别和输入流程。单次最长 10 分钟，实际可识别时长受服务商限制。USB 断开或控制心跳超时则取消本次录音。
+
+以下流程仅适用于 USB HID 和 BLE GATT 分片路径：
 
 1. 配套软件先通过 USB Vendor HID 或 BLE GATT 完成语音能力握手。
 2. 用户按住配置为“语音输入”的 KEY1～KEY8 或旋钮，固件确认传输端已就绪后启动 INMP441。
@@ -214,7 +249,7 @@ Vendor HID 分片写入 SPIFFS。固件采用 A/B 双槽更新并在切换前校
 | KEY5 | 返回 |
 | KEY8 | 退出设置 |
 
-菜单包含 `PROFILE`、`OLED`、`RGB LIGHT`、`CONNECTION`、`KEY TEST`、
+菜单包含 `PROFILE`、`OLED`、`RGB LIGHT`、`CONNECTION`、`USB MIC`、`KEY TEST`、
 `DEVICE INFO`、`FACTORY RESET` 和 `EXIT`。菜单操作不会发送 HID 按键。
 USB/BLE 模式始终由 GPIO38 硬件拨片决定，菜单只能查看连接状态，不能覆盖拨片。
 

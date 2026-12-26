@@ -5,20 +5,17 @@
 
 #include "voice_capture.h"
 
-#include <driver/i2s.h>
 #include <esp_heap_caps.h>
 #include <esp32-hal-psram.h>
 #include <cstring>
 
 namespace {
-constexpr i2s_port_t MIC_I2S_PORT = I2S_NUM_0;
 constexpr size_t READ_SAMPLES = 256;
-int32_t rawSamples[READ_SAMPLES] = {};
+int16_t pcmSamples[READ_SAMPLES] = {};
 }
 
 void VoiceCapture::begin() {
     // 延迟安装 I2S，确保 BLE/USB HID 在开机阶段先完成初始化。
-    microphoneReady_ = false;
     state_ = State::IDLE;
 }
 
@@ -33,40 +30,6 @@ bool VoiceCapture::ensureVoiceRing() {
     return voiceRing_ != nullptr;
 }
 
-bool VoiceCapture::ensureMicrophone() {
-    if (microphoneReady_) return true;
-
-    i2s_config_t config = {};
-    config.mode = static_cast<i2s_mode_t>(I2S_MODE_MASTER | I2S_MODE_RX);
-    config.sample_rate = SAMPLE_RATE;
-    config.bits_per_sample = I2S_BITS_PER_SAMPLE_32BIT;
-    config.channel_format = I2S_CHANNEL_FMT_ONLY_LEFT;
-    config.communication_format = I2S_COMM_FORMAT_STAND_I2S;
-    config.intr_alloc_flags = ESP_INTR_FLAG_LEVEL1;
-    config.dma_buf_count = 6;
-    config.dma_buf_len = READ_SAMPLES;
-    config.use_apll = false;
-    config.tx_desc_auto_clear = false;
-    config.fixed_mclk = 0;
-
-    i2s_pin_config_t pins = {};
-    pins.mck_io_num = I2S_PIN_NO_CHANGE;
-    pins.bck_io_num = MIC_SCK_PIN;
-    pins.ws_io_num = MIC_WS_PIN;
-    pins.data_out_num = I2S_PIN_NO_CHANGE;
-    pins.data_in_num = MIC_SD_PIN;
-
-    if (i2s_driver_install(MIC_I2S_PORT, &config, 0, nullptr) != ESP_OK) return false;
-    if (i2s_set_pin(MIC_I2S_PORT, &pins) != ESP_OK) {
-        i2s_driver_uninstall(MIC_I2S_PORT);
-        return false;
-    }
-
-    i2s_zero_dma_buffer(MIC_I2S_PORT);
-    microphoneReady_ = true;
-    return true;
-}
-
 bool VoiceCapture::start(uint32_t now, bool transportReady, uint8_t triggerKey, bool requestOpus) {
     if (state_ != State::IDLE) return false;
     if (!transportReady) {
@@ -77,7 +40,7 @@ bool VoiceCapture::start(uint32_t now, bool transportReady, uint8_t triggerKey, 
         abort(ErrorCode::MEMORY_UNAVAILABLE);
         return false;
     }
-    if (!ensureMicrophone()) {
+    if (!Microphone::startVoice()) {
         abort(ErrorCode::MICROPHONE_UNAVAILABLE);
         return false;
     }
@@ -93,13 +56,6 @@ bool VoiceCapture::start(uint32_t now, bool transportReady, uint8_t triggerKey, 
     ++sessionId_;
     if (sessionId_ == 0) ++sessionId_;
 
-    // 丢弃空闲期间残留在 DMA 中的旧采样，且始终使用零等待避免卡住主循环。
-    size_t discardedBytes = 0;
-    for (uint8_t index = 0; index < 8; ++index) {
-        if (i2s_read(MIC_I2S_PORT, rawSamples, sizeof(rawSamples), &discardedBytes, 0) != ESP_OK ||
-            discardedBytes == 0) break;
-    }
-
     state_ = State::START_NOTICE;
     displayDirty_ = true;
     return true;
@@ -112,6 +68,7 @@ bool VoiceCapture::stop(uint32_t now) {
 }
 
 void VoiceCapture::finishCapture(uint32_t now) {
+    Microphone::stopVoice();
     // 先补齐编码延迟，再补到整帧；停止包只报告实际采集的样本数。
     if (opus_ && samples_) {
         const size_t padding = delaySamples_ +
@@ -143,20 +100,15 @@ void VoiceCapture::update(uint32_t now) {
     }
     if (!recording()) return;
 
-    size_t bytesRead = 0;
-    if (i2s_read(MIC_I2S_PORT, rawSamples, sizeof(rawSamples), &bytesRead, 0) != ESP_OK ||
-        bytesRead == 0) {
+    const size_t sampleCount = Microphone::readVoice(pcmSamples, READ_SAMPLES);
+    if (!sampleCount) {
         if (now - startedAt_ >= MAX_SECONDS * 1000UL) finishCapture(now);
         return;
     }
 
-    const size_t sampleCount = bytesRead / sizeof(rawSamples[0]);
     int16_t peak = 0;
     for (size_t index = 0; index < sampleCount && samples_ < SAMPLE_RATE * MAX_SECONDS; ++index) {
-        // INMP441 的有效 24 bit 位于 32 bit 时隙中；沿用实机验证过的缩放方式。
-        int32_t converted = rawSamples[index] >> 14;
-        converted = constrain(converted, static_cast<int32_t>(INT16_MIN), static_cast<int32_t>(INT16_MAX));
-        const int16_t sample = static_cast<int16_t>(converted);
+        const int16_t sample = pcmSamples[index];
         if (!enqueueSample(sample)) {
             abort(opus_ ? ErrorCode::ENCODING_FAILED : ErrorCode::BUFFER_OVERFLOW);
             return;
@@ -204,6 +156,7 @@ bool VoiceCapture::enqueueBytes(const uint8_t *bytes, size_t count) {
 }
 
 void VoiceCapture::abort(ErrorCode error) {
+    Microphone::stopVoice();
     error_ = error;
     queuedBytes_ = 0;
     readOffset_ = writeOffset_ = 0;

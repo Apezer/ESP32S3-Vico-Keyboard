@@ -50,6 +50,14 @@ public:
 
     /** @brief 软件已完成 USB 握手并订阅设备事件时返回 true。 */
     bool voiceReady() const { return started_ && subscribed_; }
+    bool startNativeVoice(uint8_t trigger);
+    uint8_t nativeTrigger() const { return nativeTrigger_; }
+    void stopNativeVoice() { nativeTrigger_ = 0; }
+
+    /** 板载菜单与 VicoDeck 共用同一套忙状态检查、保存和延迟重启逻辑。 */
+    ProfileResult configureUsbMic(bool enabled);
+    bool micChangeNeedsRestart() const { return started_; }
+    bool restartPending() const { return restartAt_ != 0; }
 
     /** 命令更改活动预设或其绑定后返回一次 true。 */
     bool takeProfileChanged();
@@ -85,6 +93,7 @@ private:
         ANIMATION_DELETE = 0x53,
         ANIMATION_CANCEL = 0x54,
         RUNTIME_UPDATE = 0x40,
+        SET_USB_MIC = 0x41,
         HELLO_ACK = 0x81,
         FRAME_BEGIN = 0x82,
         FRAME_CHUNK = 0x83,
@@ -95,6 +104,7 @@ private:
         BATTERY_STATUS_CHANGED = 0x93,
         VOICE_PACKET = 0x94,
         INPUT_STATE = 0x95,
+        NATIVE_VOICE = 0x96,
     };
 
     /** @brief 一帧 1024 字节 OLED 数据的分片发送状态。 */
@@ -113,6 +123,13 @@ private:
     OledAnimation *animation_ = nullptr;
     bool started_ = false;
     bool subscribed_ = false;
+    bool nativeReady_ = false;
+    uint8_t nativeTrigger_ = 0;
+    uint8_t nativeSequence_ = 0;
+    uint8_t sentNativeSequence_ = 0;
+    bool sentNativePress_ = false;
+    uint32_t nativeSentAt_ = 0;
+    uint32_t restartAt_ = 0;
     // 控制包和主动事件使用单槽合并队列，始终保留最新状态。
     bool latestFramePending_ = false;
     bool controlPacketPending_ = false;

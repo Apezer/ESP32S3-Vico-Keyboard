@@ -62,6 +62,7 @@
 #include "input_feedback.h"
 #include "settings_menu_animation.h"
 #include "voice_capture.h"
+#include "usb_microphone.h"
 
 #if !ARDUINO_USB_MODE
 #error "Native USB must be enabled with ARDUINO_USB_MODE=1."
@@ -143,12 +144,14 @@ enum class SettingsScreen : uint8_t {
     RGB,
     RGB_EFFECT,
     CONNECTION,
+    USB_MIC,
     KEY_TEST,
     DEVICE_INFO,
     FACTORY_RESET,
 };
 
 constexpr uint8_t OLED_PAGE_COUNT = 7;
+constexpr uint8_t USB_MIC_MENU_INDEX = 4;
 
 /** @brief 设置菜单导航状态；waitForRelease 防止入菜单组合键被重复消费。 */
 struct SettingsMenuState {
@@ -156,6 +159,8 @@ struct SettingsMenuState {
     bool waitForRelease = false;
     SettingsScreen screen = SettingsScreen::MAIN;
     uint8_t selection = 0;
+    bool micTarget = false;
+    ProfileResult micResult = ProfileResult::OK;
 };
 
 static SettingsMenuState settingsMenu;
@@ -288,6 +293,8 @@ void startKeyboardInterface(KeyboardMode mode) {
             usbKeyboard.begin();
             usbConsumer.begin();
             oledTwin.begin(&keyProfiles, &oledRuntime, &voiceCapture, &oledAnimation);
+            // 保持原有 HID 接口顺序；音频注册失败时仍尝试启动键盘。
+            if (!UsbMicrophone::registerInterface()) log_e("UAC2 registration failed");
             usb_started = USB.begin();
         } else {
             tud_connect();
@@ -306,6 +313,7 @@ void stopKeyboardInterface(KeyboardMode mode) {
             usbConsumer.release();
             delay(5);
             oledTwin.resetSession();
+            UsbMicrophone::disconnect();
             tud_disconnect();
             usb_mounted = false;
         }
@@ -326,6 +334,10 @@ void switchKeyboardMode(KeyboardMode next_mode) {
     keyboard_mode = next_mode;
     resetKeyTracking();
     startKeyboardInterface(keyboard_mode);
+    // 切换拨片可能使“仅保存”变成“需要重启”，必须让用户重新选择确认。
+    if (settingsMenu.active && settingsMenu.screen == SettingsScreen::USB_MIC) {
+        settingsMenu.selection = 0;
+    }
     wakeOled();
 
     Serial.printf(
@@ -363,6 +375,7 @@ void updateUsbConnectionState(unsigned long now) {
     const bool mounted_now = tud_mounted();
     if (mounted_now != usb_mounted) {
         usb_mounted = mounted_now;
+        if (!usb_mounted) oledTwin.resetSession();
         resetKeyTracking();
         display_dirty = true;
         Serial.printf(
@@ -558,6 +571,9 @@ bool voiceTransportReady() {
 
 /** @brief 由任意可配置输入启动最高优先级的按住说话会话。 */
 void startVoiceFromInput(uint8_t inputIndex, uint32_t now) {
+    // 原生模式只上报按压，不启动 PSRAM 录音，也不暂停键盘及显示刷新。
+    if (keyboard_mode == KeyboardMode::USB && usb_mounted &&
+        oledTwin.startNativeVoice(inputIndex + 1)) return;
     releaseAllHid();
     encoderVolumeSteps = 0;
     // 即使接收端或麦克风尚未就绪，也要消费本次按压直到全部释放，避免用户
@@ -921,13 +937,14 @@ void applyRgbSettings() {
 
 uint8_t settingsItemCount(SettingsScreen screen) {
     switch (screen) {
-        case SettingsScreen::MAIN: return 8;
+        case SettingsScreen::MAIN: return 9;
         case SettingsScreen::PROFILE: return 6;
         case SettingsScreen::OLED: return 6;
         case SettingsScreen::OLED_PAGE: return OLED_PAGE_COUNT + 1;
         case SettingsScreen::RGB: return 5;
         case SettingsScreen::RGB_EFFECT: return RBG_EFFECT_COUNT + 1;
         case SettingsScreen::CONNECTION: return 4;
+        case SettingsScreen::USB_MIC: return 2;
         case SettingsScreen::DEVICE_INFO: return 10;
         case SettingsScreen::FACTORY_RESET: return 2;
         case SettingsScreen::KEY_TEST: return 0;
@@ -944,6 +961,10 @@ const char *settingsTitle(SettingsScreen screen) {
         case SettingsScreen::RGB: return "RGB LIGHT";
         case SettingsScreen::RGB_EFFECT: return "RGB EFFECT";
         case SettingsScreen::CONNECTION: return "CONNECTION";
+        case SettingsScreen::USB_MIC:
+            if (settingsMenu.micResult == ProfileResult::BUSY) return "BUSY - TRY LATER";
+            if (settingsMenu.micResult != ProfileResult::OK) return "SAVE FAILED";
+            return settingsMenu.micTarget ? "ENABLE USB MIC?" : "DISABLE USB MIC?";
         case SettingsScreen::KEY_TEST: return "KEY TEST";
         case SettingsScreen::DEVICE_INFO: return "DEVICE INFO";
         case SettingsScreen::FACTORY_RESET: return "FACTORY RESET";
@@ -959,7 +980,7 @@ void settingsItemLabel(
 ) {
     static const char *const MAIN_ITEMS[] = {
         "PROFILE", "OLED", "RGB LIGHT", "CONNECTION",
-        "KEY TEST", "DEVICE INFO", "FACTORY RESET", "EXIT",
+        "USB MIC", "KEY TEST", "DEVICE INFO", "FACTORY RESET", "EXIT",
     };
     static const char *const SLEEP_LABELS[] = {
         "ALWAYS ON", "1 MIN", "5 MIN", "10 MIN",
@@ -971,7 +992,14 @@ void settingsItemLabel(
     destination[0] = '\0';
     switch (screen) {
         case SettingsScreen::MAIN:
-            snprintf(destination, destinationSize, "%s", MAIN_ITEMS[index]);
+            if (index == USB_MIC_MENU_INDEX) {
+                snprintf(destination, destinationSize, "USB MIC %s", UsbMicrophone::configured() ? "ON" : "OFF");
+            } else {
+                snprintf(destination, destinationSize, "%s", MAIN_ITEMS[index]);
+            }
+            break;
+        case SettingsScreen::USB_MIC:
+            // 弹窗使用独立的双按钮布局，不绘制普通菜单列表。
             break;
         case SettingsScreen::PROFILE:
             if (index < VICO_PROFILE_COUNT) {
@@ -1129,10 +1157,57 @@ void drawSettingsScreen(
     }
 }
 
+/** @brief 原生麦克风切换确认框。默认字体每字符 6×8，正文每行最多 19 个字符。 */
+void drawUsbMicDialog() {
+    const bool restart = oledTwin.micChangeNeedsRestart();
+    display.setTextSize(1);
+    display.setTextWrap(false);
+    const auto center = [](int16_t x, int16_t y, const char *text) {
+        display.setCursor(x - 3 * static_cast<int16_t>(std::strlen(text)), y);
+        display.print(text);
+    };
+
+    display.drawRoundRect(2, 0, 124, 64, 6, SSD1306_WHITE);
+    if (oledTwin.restartPending()) {
+        display.setTextColor(SSD1306_WHITE);
+        center(64, 21, "Restarting...");
+        center(64, 35, "Keep USB connected");
+        return;
+    }
+
+    // 反白标题栏，正文说明本次确认的实际影响。
+    display.fillRoundRect(2, 0, 124, 12, 6, SSD1306_WHITE);
+    display.fillRect(2, 6, 124, 6, SSD1306_WHITE);
+    display.setTextColor(SSD1306_BLACK);
+    center(64, 2, settingsTitle(SettingsScreen::USB_MIC));
+    display.setTextColor(SSD1306_WHITE);
+    if (restart) {
+        center(64, 14, "USB descriptors");
+        center(64, 23, "will change.");
+        center(64, 32, "Windows rescans");
+        center(64, 41, "after restart.");
+    } else {
+        center(64, 17, "Applies next time");
+        center(64, 27, "you use USB.");
+        center(64, 37, "No restart needed.");
+    }
+
+    for (uint8_t i = 0; i < 2; ++i) {
+        const bool selected = settingsMenu.selection == i;
+        const int16_t x = 34 + 60 * i;
+        if (selected) display.fillRoundRect(x - 28, 50, 56, 11, 3, SSD1306_WHITE);
+        display.setTextColor(selected ? SSD1306_BLACK : SSD1306_WHITE);
+        center(x, 52, i == 0 ? "CANCEL" : (restart ? "RESTART" : "SAVE"));
+    }
+    display.setTextColor(SSD1306_WHITE);
+}
+
 void renderSettingsMenu() {
     display.clearDisplay();
     const uint32_t now = millis();
-    if (settingsMenuAnimation.transitionActive()) {
+    if (settingsMenu.screen == SettingsScreen::USB_MIC) {
+        drawUsbMicDialog();
+    } else if (settingsMenuAnimation.transitionActive()) {
         drawSettingsScreen(
             static_cast<SettingsScreen>(settingsMenuAnimation.fromScreen()),
             settingsMenuAnimation.fromSelection(),
@@ -1167,15 +1242,20 @@ void openSettingsScreen(
     const uint32_t now = millis();
     const SettingsScreen previousScreen = settingsMenu.screen;
     const uint8_t previousSelection = settingsMenu.selection;
-    settingsMenuAnimation.startPageTransition(
-        now,
-        static_cast<uint8_t>(previousScreen),
-        previousSelection,
-        settingsItemCount(previousScreen),
-        initialSelection,
-        settingsItemCount(screen),
-        direction
-    );
+    // 弹窗直接浮现或关闭，不参与子菜单的横向滑动。
+    if (screen == SettingsScreen::USB_MIC || previousScreen == SettingsScreen::USB_MIC) {
+        settingsMenuAnimation.begin(now, initialSelection, settingsItemCount(screen));
+    } else {
+        settingsMenuAnimation.startPageTransition(
+            now,
+            static_cast<uint8_t>(previousScreen),
+            previousSelection,
+            settingsItemCount(previousScreen),
+            initialSelection,
+            settingsItemCount(screen),
+            direction
+        );
+    }
     settingsMenu.screen = screen;
     settingsMenu.selection = initialSelection;
     display_dirty = true;
@@ -1212,6 +1292,8 @@ void settingsBack() {
         openSettingsScreen(SettingsScreen::OLED, -1, 0);
     } else if (settingsMenu.screen == SettingsScreen::RGB_EFFECT) {
         openSettingsScreen(SettingsScreen::RGB, -1, 0);
+    } else if (settingsMenu.screen == SettingsScreen::USB_MIC) {
+        openSettingsScreen(SettingsScreen::MAIN, -1, USB_MIC_MENU_INDEX);
     } else {
         openSettingsScreen(SettingsScreen::MAIN, -1);
     }
@@ -1230,10 +1312,16 @@ void selectSettingsItem() {
             case 1: openSettingsScreen(SettingsScreen::OLED); return;
             case 2: openSettingsScreen(SettingsScreen::RGB); return;
             case 3: openSettingsScreen(SettingsScreen::CONNECTION); return;
-            case 4: openSettingsScreen(SettingsScreen::KEY_TEST); return;
-            case 5: openSettingsScreen(SettingsScreen::DEVICE_INFO); return;
-            case 6: openSettingsScreen(SettingsScreen::FACTORY_RESET); return;
-            case 7: exitSettingsMenu(); return;
+            case USB_MIC_MENU_INDEX:
+                // 只预览目标值。默认选中取消，确认前不写 NVS、不打断当前连接。
+                settingsMenu.micTarget = !UsbMicrophone::configured();
+                settingsMenu.micResult = ProfileResult::OK;
+                openSettingsScreen(SettingsScreen::USB_MIC);
+                return;
+            case 5: openSettingsScreen(SettingsScreen::KEY_TEST); return;
+            case 6: openSettingsScreen(SettingsScreen::DEVICE_INFO); return;
+            case 7: openSettingsScreen(SettingsScreen::FACTORY_RESET); return;
+            case 8: exitSettingsMenu(); return;
         }
     }
 
@@ -1303,6 +1391,17 @@ void selectSettingsItem() {
         }
         settingsBack();
         return;
+    } else if (settingsMenu.screen == SettingsScreen::USB_MIC) {
+        if (settingsMenu.selection == 0) {
+            settingsBack();
+            return;
+        }
+        settingsMenu.micResult = oledTwin.configureUsbMic(settingsMenu.micTarget);
+        if (settingsMenu.micResult != ProfileResult::OK) {
+            settingsMenu.selection = 0;
+        } else if (!oledTwin.restartPending()) {
+            settingsBack();
+        }
     } else if (settingsMenu.screen == SettingsScreen::CONNECTION ||
                settingsMenu.screen == SettingsScreen::DEVICE_INFO) {
         settingsBack();
@@ -1861,6 +1960,7 @@ void setup() {
     oledAnimation.begin(millis());
 
     deviceSettings.begin();
+    UsbMicrophone::loadSettings();
     oledRuntime.begin();
     oledRuntime.attachVoiceCapture(&voiceCapture);
     oledRuntime.configure(
@@ -1896,7 +1996,7 @@ void setup() {
     );
 
     startKeyboardInterface(keyboard_mode);
-    // HID 服务优先完成启动；麦克风 I2S 在首次按压旋钮时才真正安装。
+    // 麦克风 I2S 在首次按住说话或系统请求录音时才安装。
     voiceCapture.begin();
 
     // 跳过 Claude Code 开机画面；若默认页面是品牌页，则从开屏动画第 0 帧开始。
@@ -1937,14 +2037,33 @@ static void updateInputFeedback(uint32_t now) {
 
 /** @brief 非阻塞调度连接、按键、设置、OLED、RGB 和数字孪生任务。 */
 void loop() {
+    // 已确认重启后只排空 HID 应答，避免在短暂的等待期间又启动录音或切换模式。
+    if (oledTwin.restartPending()) {
+        oledTwin.update(keyboard_mode == KeyboardMode::USB && usb_mounted);
+        delay(1);
+        return;
+    }
     // 语音会话期间冻结拨片切换，避免传输中途销毁当前 USB/BLE 接口。
     if (!voiceCapture.active()) updateModeSwitch();
     unsigned long now = millis();
     updateUsbConnectionState(now);
+    UsbMicrophone::service(keyboard_mode == KeyboardMode::USB && usb_mounted);
 
     // 语音独占期间仍需观察触发按键何时松开；随后派发旋钮按压与旋转事件。
     updateVoiceKeyRelease(now);
     updateEncoderMedia(now);
+    // 即使按住期间切换了预设或进入菜单，也以最初的物理触发源为准。
+    static uint32_t nativeReleasedAt = 0;
+    const uint8_t trigger = oledTwin.nativeTrigger();
+    if (!trigger || (trigger == VICO_ENCODER_BUTTON_INDEX + 1
+        ? feedbackKnob : digitalRead(KEY_PINS[trigger - 1]) == LOW)) {
+        nativeReleasedAt = 0;
+    } else if (!nativeReleasedAt) {
+        nativeReleasedAt = now;
+    } else if (now - nativeReleasedAt >= DEBOUNCE_MS) {
+        oledTwin.stopNativeVoice();
+        nativeReleasedAt = 0;
+    }
     if (voiceCapture.active()) {
         // 语音界面拥有最高显示优先级。先标记品牌页已离开，语音结束后下一轮
         // 回到品牌页时才能从开屏动画第 0 帧重新进入。
@@ -2103,7 +2222,7 @@ void loop() {
     if (brandPageVisible && brandIntroAnimation.update(now)) display_dirty = true;
 
     // 菜单动画仅在达到下一帧间隔时请求 OLED 重绘，不阻塞本轮按键和通信任务。
-    if (settingsMenu.active && settingsMenuAnimation.update(
+    if (settingsMenu.active && settingsMenu.screen != SettingsScreen::USB_MIC && settingsMenuAnimation.update(
             now,
             settingsMenu.selection,
             settingsItemCount(settingsMenu.screen))) {
