@@ -248,7 +248,7 @@ void wakeOled() {
 }
 
 void updateOledSleep(unsigned long now) {
-    if (settingsMenu.active || oled_sleeping) return;
+    if (settingsMenu.active || oled_sleeping || oledTwin.music.screen()) return;
     const uint32_t timeout = deviceSettings.oledSleepMs();
     if (timeout != 0 && now - last_user_activity_at >= timeout) {
         display.ssd1306_command(SSD1306_DISPLAYOFF);
@@ -1842,7 +1842,7 @@ void renderRuntimePage() {
 bool brandRuntimePageIsVisible(uint32_t now) {
     const bool profileNoticeActive = profile_notice_until != 0 &&
         static_cast<int32_t>(profile_notice_until - now) > 0;
-    return !voiceCapture.active() &&
+    return !oledTwin.music.screen() && !voiceCapture.active() &&
         !settingsMenu.active &&
         !oled_sleeping &&
         !ble_idle_active &&
@@ -1925,6 +1925,21 @@ void renderKeyStatus() {
         return;
     }
 
+    // 临时图层让位于语音、菜单和系统提示，结束时原来的 OLED 页无需重新配置。
+    const auto &music = oledTwin.music;
+    if (music.screen()) {
+        display.clearDisplay();
+        display.drawBitmap(0, 0, music.bitmap, 128, 64, SSD1306_WHITE);
+        if (music.spectrum()) {
+            for (int i = 0; i < 8; ++i) {
+                const int h = 1 + music.bands[i] * 32 / 255;
+                display.fillRect(i * 16 + 2, 58 - h, 12, h, SSD1306_WHITE);
+            }
+        }
+        if (music.progress) display.fillRect(0, 62, music.progress, 2, SSD1306_WHITE);
+        commitOledFrame();
+        return;
+    }
     renderRuntimePage();
 }
 
@@ -2065,8 +2080,12 @@ void loop() {
         nativeReleasedAt = 0;
     }
     if (voiceCapture.active()) {
-        // 语音界面拥有最高显示优先级。先标记品牌页已离开，语音结束后下一轮
-        // 回到品牌页时才能从开屏动画第 0 帧重新进入。
+        // 语音会话期间停止临时灯效，防止灯光卡在最后一帧。
+        if (oledTwin.music.lights()) {
+            oledTwin.music.reset();
+            rbgLedUpdate();
+        }
+        // 先标记品牌页已离开，语音结束后回到品牌页时从第 0 帧重新进入。
         if (brandPageVisible) {
             brandPageVisible = false;
             brandIntroAnimation.stop();
@@ -2106,7 +2125,11 @@ void loop() {
     }
 
     // 非阻塞更新 RGB 灯效。
-    rbgLedUpdate();
+    if (oledTwin.music.update(now)) {
+        if (oledTwin.music.screen() && oled_sleeping) wakeOled();
+        if (!settingsMenu.active && !profile_notice_until) display_dirty = true;
+    }
+    rbgLedUpdate(oledTwin.music.lights() ? oledTwin.music.rgb : nullptr);
 
     // 扫描全部按键并进行消抖。
     bool changed = false;
@@ -2268,7 +2291,7 @@ void loop() {
     // Coding 页面思考动画约 5.5 FPS；其他状态每秒刷新一次 LAST 时间。
     static uint32_t lastClaudeAnimationAt = 0;
     const OledRuntimeSnapshot animationRuntime = oledRuntime.snapshot();
-    if (!settingsMenu.active && oledRuntime.effectivePage(now) == OledPage::CLAUDE) {
+    if (!settingsMenu.active && !oledTwin.music.screen() && oledRuntime.effectivePage(now) == OledPage::CLAUDE) {
         const uint32_t refreshInterval = animationRuntime.claudeState == ClaudeState::WORKING ? 180 : 1000;
         if (now - lastClaudeAnimationAt >= refreshInterval) {
             lastClaudeAnimationAt = now;
@@ -2279,6 +2302,7 @@ void loop() {
     // GIF 动画从 SPIFFS 逐帧读取并按文件中的时长非阻塞播放；没有用户动画时
     // 使用内置宇航员示例。这里只在播放器产生新帧时请求 OLED 重绘。
     const bool animationVisible =
+        !oledTwin.music.screen() &&
         !settingsMenu.active &&
         !oled_sleeping &&
         !ble_idle_active &&

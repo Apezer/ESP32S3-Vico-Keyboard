@@ -31,7 +31,7 @@ enum RbgLedEffect : uint8_t {
 /** @brief 初始化 GPIO、灯珠缓冲区和默认效果。 */
 void rbgLedInit();
 /** @brief 非阻塞推进当前灯效；应在 loop() 中频繁调用。 */
-void rbgLedUpdate();
+void rbgLedUpdate(const uint8_t *musicRgb = nullptr);
 /** @brief 切换到下一种内置灯效。 */
 void rbgLedNextEffect();
 /** @brief 设置灯效编号；越界值会被规范化。 */

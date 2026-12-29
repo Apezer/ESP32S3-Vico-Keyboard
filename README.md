@@ -5,7 +5,7 @@
 <p>面向 Vibe Coding、快捷操作与桌面效率场景的 ESP32-S3 可编程机械小键盘固件</p>
 
 <p>
-  <img alt="Firmware 1.0.6" src="https://img.shields.io/badge/firmware-1.0.6-b6ff2e?style=flat-square&labelColor=161b22" />
+  <img alt="Firmware 1.0.14" src="https://img.shields.io/badge/firmware-1.0.14-b6ff2e?style=flat-square&labelColor=161b22" />
   <img alt="ESP32-S3" src="https://img.shields.io/badge/MCU-ESP32--S3-e7352c?style=flat-square&labelColor=161b22" />
   <img alt="Arduino" src="https://img.shields.io/badge/framework-Arduino-00979d?style=flat-square&labelColor=161b22" />
   <img alt="USB and BLE" src="https://img.shields.io/badge/mode-USB%20%7C%20BLE-3b82f6?style=flat-square&labelColor=161b22" />
@@ -22,7 +22,7 @@
 
 </div>
 
-> 当前正式版本：**1.0.6**
+> 当前正式版本：**1.0.14** · [更新日志](releases/1.0.14/notes.md)
 
 Vico Keyboard 是一款基于 DFRobot FireBeetle 2 ESP32-S3 的 8 键可编程机械小键盘。
 它同时支持 USB HID 与 BLE HID，可驱动 128×64 OLED、8 颗 WS2812B、EC11 旋钮、
@@ -54,6 +54,7 @@ INMP441 数字麦克风和电池电量检测，并通过专用数据通道与
 - OLED 支持品牌、Coding、性能、时钟、键盘状态、自定义像素画和 GIF 动画等页面。
 - RGB 支持按键触发渐隐效果，可使用固定颜色或让每次按键生成随机颜色。
 - OLED 数字孪生可将屏幕实际帧缓冲同步到配套软件，而不是重新模拟界面。
+- USB 音乐律动：通过 VicoDeck 临时显示歌词、歌曲信息或八段频谱，并独立联动 8 颗 RGB 灯。音乐画面只使用 RAM，不覆盖自定义像素画、GIF 或已保存的灯效。USB 取消订阅、切换至蓝牙或超过 2.3 秒未收到心跳后自动恢复。
 - 8 颗 WS2812B 支持关闭、常亮、呼吸、七彩等模式，并可从配套软件或板载菜单配置。
 - GPIO14 监测单节锂电池电压；电量可同步到 BLE Battery Service 和配套软件。
 - USB Vendor HID 与自定义 BLE GATT 共用统一的数据协议，用于配置、状态、

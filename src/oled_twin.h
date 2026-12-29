@@ -14,6 +14,7 @@
 #include "oled_animation.h"
 #include "oled_runtime.h"
 #include "voice_capture.h"
+#include "music_runtime.h"
 
 /**
  * 将 SSD1306 的精确帧缓冲区传输到桌面应用。
@@ -27,6 +28,7 @@
 class OledTwinTransport {
 public:
     static constexpr size_t FRAME_BYTES = 128 * 64 / 8;
+    MusicRuntime music;
 
     /** 在调用 USB.begin() 前注册 Vendor HID 报告。 */
     void begin(
@@ -94,6 +96,8 @@ private:
         ANIMATION_CANCEL = 0x54,
         RUNTIME_UPDATE = 0x40,
         SET_USB_MIC = 0x41,
+        MUSIC_CHUNK = 0x42,
+        MUSIC_TICK = 0x43,
         HELLO_ACK = 0x81,
         FRAME_BEGIN = 0x82,
         FRAME_CHUNK = 0x83,

@@ -77,6 +77,7 @@ void OledTwinTransport::notifyBatteryChanged(uint8_t percent, uint16_t millivolt
 }
 
 void OledTwinTransport::resetSession() {
+    music.reset();
     nativeReady_ = false;
     nativeTrigger_ = 0;
     sentNativePress_ = false;
@@ -219,6 +220,7 @@ void OledTwinTransport::processHostCommand() {
         case Command::DISPLAY_SUBSCRIBE:
             if (payloadLength >= 1) {
                 subscribed_ = packet[2] != 0;
+                if (!subscribed_) music.reset();
                 // 旧版软件只发一个字节，继续走原来的 PCM 分片通道。
                 nativeReady_ = subscribed_ && payloadLength >= 2 && packet[3] == 1 && UsbMicrophone::enabled();
                 if (!nativeReady_) {
@@ -337,6 +339,12 @@ void OledTwinTransport::processHostCommand() {
             queueAnimationAck(command, AnimationResult::OK);
             break;
 
+        case Command::MUSIC_CHUNK:
+            if (subscribed_) music.chunk(packet + 2, payloadLength, calculateCrc32);
+            break;
+        case Command::MUSIC_TICK:
+            if (subscribed_) music.tick(packet + 2, payloadLength, millis());
+            break;
         case Command::RUNTIME_UPDATE:
             if (runtime_ != nullptr) runtime_->applyPacket(packet + 2, payloadLength);
             break;
@@ -355,7 +363,7 @@ void OledTwinTransport::queueHelloAck() {
     constexpr uint8_t profileCrcOffset = 13;
     constexpr uint8_t batteryOffset = profileCrcOffset + VICO_PROFILE_COUNT * 4;
     constexpr uint8_t animationOffset = batteryOffset + 3;
-    uint8_t payload[animationOffset + 15] = {
+    uint8_t payload[animationOffset + 16] = {
         PROTOCOL_VERSION,
         DISPLAY_WIDTH,
         DISPLAY_HEIGHT,
@@ -392,6 +400,7 @@ void OledTwinTransport::queueHelloAck() {
         animation_ != nullptr ? animation_->storedCrc() : 0
     );
     payload[animationOffset + 14] = 0x80 | (UsbMicrophone::enabled() ? 1 : 0);
+    payload[animationOffset + 15] = 1;  // USB 音乐临时图层协议版本，旧版软件忽略此字段。
 
     std::memset(controlPacket_, 0, REPORT_BYTES);
     controlPacket_[0] = static_cast<uint8_t>(Command::HELLO_ACK);

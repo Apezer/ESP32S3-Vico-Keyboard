@@ -318,7 +318,28 @@ void rbgLedInit() {
     clearLeds();
 }
 
-void rbgLedUpdate() {
+void rbgLedUpdate(const uint8_t *musicRgb) {
+    // 律动使用独立的亮度和开关。临时输出不改写原有灯效，结束后恢复原状态。
+    static bool wasMusic = false;
+    static unsigned long lastMusic = 0;
+    if (musicRgb) {
+        if (!elapsed(lastMusic, 16)) return;
+        bool changed = !wasMusic;
+        for (uint8_t key = 0; key < RBG_LED_COUNT; ++key) {
+            CRGB &led = leds[KEY_TO_LED[key]];
+            const uint8_t *color = musicRgb + key * 3;
+            if (led.r != color[0] || led.g != color[1] || led.b != color[2]) changed = true;
+            led = CRGB(color[0], color[1], color[2]);
+        }
+        if (changed) showLeds();
+        wasMusic = true;
+        return;
+    }
+    if (wasMusic) {
+        wasMusic = false;
+        resetReactiveKeys();
+        clearLeds();
+    }
     if (leds_enabled && current_effect < RBG_EFFECT_COUNT) {
         EFFECT_FUNCS[current_effect]();
     }
