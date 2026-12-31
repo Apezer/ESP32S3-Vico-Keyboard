@@ -5,7 +5,7 @@
 <p>面向 Vibe Coding、快捷操作与桌面效率场景的 ESP32-S3 可编程机械小键盘固件</p>
 
 <p>
-  <img alt="Firmware 1.0.14" src="https://img.shields.io/badge/firmware-1.0.14-b6ff2e?style=flat-square&labelColor=161b22" />
+  <img alt="Firmware 1.0.15" src="https://img.shields.io/badge/firmware-1.0.15-b6ff2e?style=flat-square&labelColor=161b22" />
   <img alt="ESP32-S3" src="https://img.shields.io/badge/MCU-ESP32--S3-e7352c?style=flat-square&labelColor=161b22" />
   <img alt="Arduino" src="https://img.shields.io/badge/framework-Arduino-00979d?style=flat-square&labelColor=161b22" />
   <img alt="USB and BLE" src="https://img.shields.io/badge/mode-USB%20%7C%20BLE-3b82f6?style=flat-square&labelColor=161b22" />
@@ -22,7 +22,7 @@
 
 </div>
 
-> 当前正式版本：**1.0.14** · [更新日志](releases/1.0.14/notes.md)
+> 当前正式版本：**1.0.15** · [更新日志](releases/1.0.15/notes.md)
 
 Vico Keyboard 是一款基于 DFRobot FireBeetle 2 ESP32-S3 的 8 键可编程机械小键盘。
 它同时支持 USB HID 与 BLE HID，可驱动 128×64 OLED、8 颗 WS2812B、EC11 旋钮、
@@ -47,7 +47,7 @@ INMP441 数字麦克风和电池电量检测，并通过专用数据通道与
 ## 主要功能
 
 - USB/BLE 双模式 HID 键盘，拨动 GPIO38 开关即可热切换，无需重启。
-- BLE 模式空闲 10 分钟后关闭 OLED/RGB 并进入保持 GATT 的连接空闲态，累计空闲 20 分钟后进入深度睡眠；USB 模式不休眠。
+- BLE 模式、USB 未连接电脑时，空闲 10 分钟关闭 OLED/RGB，累计 20 分钟深睡。USB 主机在线时不自动休眠。
 - 8 个按键加旋钮按压、5 套可编辑预设，输入映射和当前预设保存在 NVS 中。
 - EC11 顺时针调高音量、逆时针调低音量。
 - 任意按键或旋钮按压均可配置为“按住说话”，松开后交给配套软件进行云端语音识别。
@@ -113,15 +113,14 @@ INMP441 的 `L/R` 接 GND，电源和逻辑电平使用 3.3V。EC11 公共端 C�
 
 ### 低功耗与唤醒
 
-低功耗只在 BLE 电池模式启用。连续 10 分钟没有按键、旋钮或明确的软件设置操作后，
-固件会释放 HID 状态并关闭 OLED 与 RGB，但继续运行 BLE HID 和自定义 GATT 服务。
-这一阶段不调用显式 Light-sleep，因此电脑与配套软件的蓝牙连接不会被固件主动断开；
-按键、旋钮、模式拨片或软件设置操作都可以立即恢复 OLED 与用户保存的 RGB 灯效。
-
-如果连接空闲态继续保持 10 分钟没有操作，设备会在累计空闲 20 分钟时进入深度睡眠。
-深度睡眠可由 KEY1～KEY8 或旋钮按压唤醒。GPIO38 不属于 ESP32-S3 的深睡 RTC
-唤醒引脚，因此深睡后只拨动模式开关不会立即唤醒；请再按一次任意按键，设备启动后
-会读取 GPIO38 并进入所选模式。USB 模式由外部供电，固件不会进入连接空闲态或深度睡眠。
+- **USB 主机在线**：电脑已识别键盘且 USB 总线未挂起时，不自动整机休眠，无需打开 VicoDeck。
+  在键盘菜单中单独设置的 OLED 息屏时间仍然有效。
+- **USB 离线或 BLE 模式**：连续空闲 10 分钟关闭 OLED 和 RGB，累计空闲 20 分钟进入深度睡眠。
+  从电脑拔线后重新计时。有电但没有数据连接的充电器、持续挂起的 USB 总线也按离线计时。
+- **空闲阶段**：保留 BLE HID/GATT 或 USB 连接检测，不进入显式 Light-sleep。
+  重新连接 USB 主机、按键、操作旋钮、拨动模式开关或修改软件设置可恢复屏幕和原灯效。
+- **深度睡眠后**：按 KEY1～KEY8 任意一键或按下旋钮唤醒。仅插入 USB 线或拨动 GPIO38
+  模式开关不会唤醒；唤醒后固件重新读取拨片。
 
 ## 默认按键和快捷操作
 

@@ -5,31 +5,9 @@
 
 #include "power_manager.h"
 
+#include <Arduino.h>
 #include "driver/rtc_io.h"
 #include "esp_sleep.h"
-
-void PowerManager::begin(uint32_t now) {
-    lastActivityAt_ = now;
-}
-
-void PowerManager::noteActivity(uint32_t now) {
-    lastActivityAt_ = now;
-}
-
-uint32_t PowerManager::idleMilliseconds(uint32_t now) const {
-    // 同一轮 loop 中，GATT/USB 回调可能用更新的 millis() 记录活动，而调用方
-    // 仍持有稍早的时间快照。此时不能让无符号减法下溢成“已空闲约 49 天”。
-    if (static_cast<int32_t>(now - lastActivityAt_) < 0) return 0;
-    return now - lastActivityAt_;
-}
-
-bool PowerManager::lightSleepDue(uint32_t now) const {
-    return idleMilliseconds(now) >= LIGHT_SLEEP_TIMEOUT_MS;
-}
-
-bool PowerManager::deepSleepDue(uint32_t now) const {
-    return idleMilliseconds(now) >= DEEP_SLEEP_TIMEOUT_MS;
-}
 
 [[noreturn]] void PowerManager::enterDeepSleep(uint64_t wakePinMask) {
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);

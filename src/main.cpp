@@ -114,11 +114,9 @@ static bool usb_started = false;
 static bool usb_mounted = false;
 static uint8_t usb_prompt_frame = 0;
 static unsigned long usb_prompt_frame_at = 0;
-static unsigned long last_user_activity_at = 0;
 static bool oled_sleeping = false;
-// 10～20 分钟空闲阶段仅关闭高耗电外设，BLE HID/GATT 协议栈继续运行。
-// 这里不使用 esp_light_sleep_start()，否则控制器无法可靠维持现有连接。
-static bool ble_idle_active = false;
+// 空闲阶段只关屏和灯，主循环仍能维持 BLE 连接或检测 USB 重新枚举。
+static bool power_idle_active = false;
 // 深睡唤醒按键只负责启动设备，必须等全部释放后才恢复正常 HID 扫描。
 static bool sleep_wake_suppress_keys_until_release = false;
 // 旋钮旋转使用媒体键短按状态机；旋钮按压是每套预设的第 9 个可配置输入。
@@ -229,15 +227,10 @@ void commitOledFrame() {
     }
 }
 
-void wakeOled() {
-    const uint32_t now = millis();
-    last_user_activity_at = now;
-    powerManager.noteActivity(now);
-
-    // 用户按键、旋钮或桌面端设置都视为有效活动。退出 BLE 空闲态时恢复
-    // 用户保存的 RGB 配置；若用户本来选择了“关闭”，灯带仍会保持关闭。
-    if (ble_idle_active) {
-        ble_idle_active = false;
+void restoreIdleOutputs() {
+    // 恢复用户保存的 RGB 配置；若用户选择了“关闭”，灯带仍会保持关闭。
+    if (power_idle_active) {
+        power_idle_active = false;
         applyRgbSettings();
     }
 
@@ -247,10 +240,15 @@ void wakeOled() {
     display_dirty = true;
 }
 
+void wakeOled() {
+    powerManager.noteActivity(millis());
+    restoreIdleOutputs();
+}
+
 void updateOledSleep(unsigned long now) {
     if (settingsMenu.active || oled_sleeping || oledTwin.music.screen()) return;
     const uint32_t timeout = deviceSettings.oledSleepMs();
-    if (timeout != 0 && now - last_user_activity_at >= timeout) {
+    if (timeout != 0 && powerManager.idleMilliseconds(now) >= timeout) {
         display.ssd1306_command(SSD1306_DISPLAYOFF);
         oled_sleeping = true;
     }
@@ -309,9 +307,11 @@ void startKeyboardInterface(KeyboardMode mode) {
 void stopKeyboardInterface(KeyboardMode mode) {
     if (mode == KeyboardMode::USB) {
         if (usb_started) {
-            usbKeyboard.releaseAll();
-            usbConsumer.release();
-            delay(5);
+            if (tud_ready()) {
+                usbKeyboard.releaseAll();
+                usbConsumer.release();
+                delay(5);
+            }
             oledTwin.resetSession();
             UsbMicrophone::disconnect();
             tud_disconnect();
@@ -368,11 +368,15 @@ void updateModeSwitch() {
 }
 
 void updateUsbConnectionState(unsigned long now) {
-    if (keyboard_mode != KeyboardMode::USB || !usb_started) {
-        return;
-    }
+    const bool usb_mode = keyboard_mode == KeyboardMode::USB && usb_started;
+    const bool mounted_now = usb_mode && tud_mounted();
 
-    const bool mounted_now = tud_mounted();
+    // 电池供电时拔线可能只触发总线挂起。允许开始节能计时，但不把 Windows
+    // 的短暂挂起当成拔线去重置 HID、麦克风或 VicoDeck 的订阅。
+    if (powerManager.updateUsbHost(mounted_now && !tud_suspended(), now)) {
+        restoreIdleOutputs();
+    }
+    if (!usb_mode) return;
     if (mounted_now != usb_mounted) {
         usb_mounted = mounted_now;
         if (!usb_mounted) oledTwin.resetSession();
@@ -384,7 +388,7 @@ void updateUsbConnectionState(unsigned long now) {
         );
     }
 
-    if (!usb_mounted && now - usb_prompt_frame_at >= USB_PROMPT_FRAME_MS) {
+    if (!usb_mounted && !oled_sleeping && now - usb_prompt_frame_at >= USB_PROMPT_FRAME_MS) {
         usb_prompt_frame_at = now;
         usb_prompt_frame = (usb_prompt_frame + 1) % 4;
         display_dirty = true;
@@ -434,7 +438,7 @@ void releaseAllHid() {
 }
 
 // =============================================================================
-// BLE 电池模式低功耗管理
+// BLE 与 USB 离线时的低功耗管理
 // =============================================================================
 
 /** @brief 返回是否有会让低电平唤醒立即触发的物理输入。 */
@@ -445,31 +449,22 @@ bool anySleepWakeInputPressed() {
     return digitalRead(RotaryEncoder::PIN_SWITCH) == LOW;
 }
 
-/** @brief 进入保持 BLE 连接的低功耗空闲态。 */
-void enterBleConnectedIdle() {
-    if (ble_idle_active) return;
+/** @brief 保留当前接口，只关闭高耗电外设；不要向已挂起的 USB 主机发送报告。 */
+void enterPowerIdle() {
+    if (power_idle_active) return;
 
-    releaseAllHid();
+    if (keyboard_mode == KeyboardMode::BLE) releaseAllHid();
     rbgLedSetEnabled(false);
     display.ssd1306_command(SSD1306_DISPLAYOFF);
     oled_sleeping = true;
     RotaryEncoder::discard();
-    ble_idle_active = true;
+    power_idle_active = true;
 }
 
-/** @brief 深睡前关闭显示、RGB 和 BLE，避免协议栈在休眠入口继续工作。 */
-void suspendForDeepSleep() {
-    releaseAllHid();
-    rbgLedSetEnabled(false);
-    display.ssd1306_command(SSD1306_DISPLAYOFF);
-    oled_sleeping = true;
-    stopKeyboardInterface(KeyboardMode::BLE);
-    RotaryEncoder::discard();
-}
-
-/** @brief 关闭 BLE 外设并进入只能由按键或旋钮按压唤醒的深度睡眠。 */
-[[noreturn]] void enterDeepPowerSleep(bool bleAlreadySuspended = false) {
-    if (!bleAlreadySuspended) suspendForDeepSleep();
+/** @brief 关闭实际启用的接口，深睡后由按键或旋钮按压唤醒。 */
+[[noreturn]] void enterDeepPowerSleep() {
+    enterPowerIdle();
+    stopKeyboardInterface(keyboard_mode);
 
     uint64_t wakeMask = 1ULL << RotaryEncoder::PIN_SWITCH;
     for (uint8_t index = 0; index < NUM_KEYS; ++index) {
@@ -478,21 +473,18 @@ void suspendForDeepSleep() {
     powerManager.enterDeepSleep(wakeMask);
 }
 
-/**
- * @brief 在 BLE 模式达到门限时执行分级节能。
- *
- * 10～20 分钟阶段保持 BLE HID/GATT 在线，只关闭 OLED 与 RGB。显式 Light-sleep
- * 会暂停当前 Arduino/NimBLE 控制器，无法可靠保持连接，因此这里使用可立即恢复
- * 的连接空闲态。累计空闲 20 分钟后才关闭 BLE 并进入真正的 Deep-sleep。
- */
+/** @brief 空闲 10 分钟关屏关灯，累计 20 分钟深睡。USB 主机在线时不执行。 */
 void updatePowerSaving(uint32_t now) {
-    if (keyboard_mode != KeyboardMode::BLE || settingsMenu.active ||
+    const auto stage = powerManager.stage(now);
+    if (stage == PowerManager::Stage::ACTIVE || settingsMenu.active ||
         voiceCapture.active() || anySleepWakeInputPressed()) {
         return;
     }
 
-    if (powerManager.deepSleepDue(now)) enterDeepPowerSleep();
-    if (powerManager.lightSleepDue(now)) enterBleConnectedIdle();
+    // TinyUSB 在独立任务中工作，避免本轮刚完成枚举就进入深睡。
+    if (keyboard_mode == KeyboardMode::USB && usb_started && tud_ready()) return;
+    if (stage == PowerManager::Stage::DEEP_SLEEP) enterDeepPowerSleep();
+    enterPowerIdle();
 }
 
 void pressModifiers(uint8_t modifiers) {
@@ -565,14 +557,14 @@ void pressBinding(const KeyBinding &binding) {
 /** @brief 返回当前传输是否已经建立语音接收通道。 */
 bool voiceTransportReady() {
     return keyboard_mode == KeyboardMode::USB
-        ? usb_mounted && oledTwin.voiceReady()
+        ? usb_mounted && !tud_suspended() && oledTwin.voiceReady()
         : bleKeyboard.isConnected() && oledRuntime.voiceReady();
 }
 
 /** @brief 由任意可配置输入启动最高优先级的按住说话会话。 */
 void startVoiceFromInput(uint8_t inputIndex, uint32_t now) {
     // 原生模式只上报按压，不启动 PSRAM 录音，也不暂停键盘及显示刷新。
-    if (keyboard_mode == KeyboardMode::USB && usb_mounted &&
+    if (keyboard_mode == KeyboardMode::USB && voiceTransportReady() &&
         oledTwin.startNativeVoice(inputIndex + 1)) return;
     releaseAllHid();
     encoderVolumeSteps = 0;
@@ -1281,7 +1273,7 @@ void exitSettingsMenu() {
     settingsMenu.screen = SettingsScreen::MAIN;
     settingsMenu.selection = 0;
     display_dirty = true;
-    last_user_activity_at = millis();
+    powerManager.noteActivity(millis());
     Serial.println("Settings menu closed");
 }
 
@@ -1845,7 +1837,7 @@ bool brandRuntimePageIsVisible(uint32_t now) {
     return !oledTwin.music.screen() && !voiceCapture.active() &&
         !settingsMenu.active &&
         !oled_sleeping &&
-        !ble_idle_active &&
+        !power_idle_active &&
         !profileNoticeActive &&
         !(keyboard_mode == KeyboardMode::USB && !usb_mounted) &&
         oledRuntime.effectivePage(now) == OledPage::BRAND;
@@ -1983,9 +1975,7 @@ void setup() {
         deviceSettings.data().oledAutoClaude
     );
     applyOledSettings();
-    last_user_activity_at = millis();
-    powerManager.noteActivity(last_user_activity_at);
-    powerManager.begin(last_user_activity_at);
+    powerManager.noteActivity(millis());
 
     // 在键盘接口启动前加载五套可编辑预设。
     keyProfiles.begin();
@@ -2090,10 +2080,8 @@ void loop() {
             brandPageVisible = false;
             brandIntroAnimation.stop();
         }
-        const bool transportReady = keyboard_mode == KeyboardMode::USB
-            ? usb_mounted && oledTwin.voiceReady()
-            : bleKeyboard.isConnected() && oledRuntime.voiceReady();
-        if (!transportReady && voiceCapture.state() != VoiceCapture::State::ERROR_NOTICE) {
+        // 拔线时待发送的语音可能永远排不空，退出独占流程后才能继续管理休眠。
+        if (!voiceTransportReady() && voiceCapture.state() != VoiceCapture::State::ERROR_NOTICE) {
             voiceCapture.abort(VoiceCapture::ErrorCode::TRANSPORT_UNAVAILABLE);
         }
 
@@ -2305,7 +2293,7 @@ void loop() {
         !oledTwin.music.screen() &&
         !settingsMenu.active &&
         !oled_sleeping &&
-        !ble_idle_active &&
+        !power_idle_active &&
         profile_notice_until == 0 &&
         !(keyboard_mode == KeyboardMode::USB && !usb_mounted) &&
         oledRuntime.effectivePage(now) == OledPage::ANIMATION;
@@ -2325,16 +2313,13 @@ void loop() {
         display_dirty = true;
     }
 
-    // USB 由外部供电，永远不会进入此分支；BLE 空闲 10 分钟进入保持
-    // GATT 的连接空闲态，累计空闲 20 分钟进入深度睡眠。
     // 前面的 GATT/USB 设置处理可能已经刷新活动时间，因此这里重新读取时钟。
     now = millis();
     updatePowerSaving(now);
     now = millis();
 
-    // 连接空闲态仍需持续运行主循环，以便 NimBLE 维持 HID/GATT 并接收桌面端
-    // 指令。跳过 OLED 绘制和动画，短暂让出 CPU，下一轮仍会扫描按键与旋钮。
-    if (ble_idle_active) {
+    // 不进入显式 Light-sleep，保留 BLE HID/GATT、USB 枚举和物理输入检测。
+    if (power_idle_active) {
         delay(10);
         return;
     }
