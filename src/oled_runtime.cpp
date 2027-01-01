@@ -379,6 +379,7 @@ void OledRuntime::beginBle(NimBLEServer *server) {
 }
 
 void OledRuntime::endBle() {
+    liveMic.disconnect(BLE_HS_CONN_HANDLE_NONE);
     rx_ = nullptr;
     tx_ = nullptr;
     voiceSessionActive_ = false;
@@ -390,6 +391,7 @@ void OledRuntime::endBle() {
 }
 
 void OledRuntime::handleBleDisconnect(uint16_t connectionHandle) {
+    liveMic.disconnect(connectionHandle);
     if (connectionHandle != voiceConnectionHandle_) return;
     voiceSessionActive_ = false;
     voiceConnectionHandle_ = BLE_HS_CONN_HANDLE_NONE;
@@ -450,7 +452,15 @@ void OledRuntime::onWrite(NimBLECharacteristic *characteristic, NimBLEConnInfo &
     const uint8_t *bytes = reinterpret_cast<const uint8_t *>(value.data());
     // 蓝牙预设包有独立 magic，必须在 32 字节运行时协议和语音协议之前分流。
     if (handleProfilePacket(bytes, value.size(), connInfo.getConnHandle())) return;
+    // 按住说话期间也要接收实时麦克风的心跳和停止命令，不走普通设置包的过滤。
+    if (validPacket(bytes, value.size()) && bytes[2] == PACKET_LIVE_MIC) {
+        liveMic.command(bytes, connInfo, voiceReady() && voiceConnectionHandle_ == connInfo.getConnHandle());
+        return;
+    }
     if (validPacket(bytes, value.size()) && bytes[2] == PACKET_VOICE_SESSION) {
+        // 语音登记取消或转交其他连接时，原连接不能继续实时采音。
+        if (!bytes[3] || voiceConnectionHandle_ != connInfo.getConnHandle())
+            liveMic.disconnect(BLE_HS_CONN_HANDLE_NONE);
         voiceConnectionHandle_ = connInfo.getConnHandle();
         voiceMtu_ = connInfo.getMTU();
     }

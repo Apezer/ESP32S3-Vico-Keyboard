@@ -5,7 +5,7 @@
 <p>面向 Vibe Coding、快捷操作与桌面效率场景的 ESP32-S3 可编程机械小键盘固件</p>
 
 <p>
-  <img alt="Firmware 1.0.15" src="https://img.shields.io/badge/firmware-1.0.15-b6ff2e?style=flat-square&labelColor=161b22" />
+  <img alt="Firmware 1.0.16" src="https://img.shields.io/badge/firmware-1.0.16-b6ff2e?style=flat-square&labelColor=161b22" />
   <img alt="ESP32-S3" src="https://img.shields.io/badge/MCU-ESP32--S3-e7352c?style=flat-square&labelColor=161b22" />
   <img alt="Arduino" src="https://img.shields.io/badge/framework-Arduino-00979d?style=flat-square&labelColor=161b22" />
   <img alt="USB and BLE" src="https://img.shields.io/badge/mode-USB%20%7C%20BLE-3b82f6?style=flat-square&labelColor=161b22" />
@@ -22,7 +22,7 @@
 
 </div>
 
-> 当前正式版本：**1.0.15** · [更新日志](releases/1.0.15/notes.md)
+> 当前正式版本：**1.0.16** · [更新日志](releases/1.0.16/notes.md)
 
 Vico Keyboard 是一款基于 DFRobot FireBeetle 2 ESP32-S3 的 8 键可编程机械小键盘。
 它同时支持 USB HID 与 BLE HID，可驱动 128×64 OLED、8 颗 WS2812B、EC11 旋钮、
@@ -158,6 +158,16 @@ INMP441 的 `L/R` 接 GND，电源和逻辑电平使用 3.3V。EC11 公共端 C�
 - 自定义 GATT 服务负责配套软件配置、状态、OLED 图像和语音数据。
 - HID 已连接后固件仍保持可发现能力，使配套软件能够建立自定义 GATT 连接。
 
+### 蓝牙实时麦克风
+
+在 VicoDeck 中开启或关闭实时麦克风。固件只接受已登记、已配对且加密的连接发出的启动命令。
+启动后 OLED 显示 `LIVE`，无需核对数字或按旋钮。音频通过 GATT 发送（16 kHz 单声道 Opus，20 ms/帧）。
+
+旋钮和其他按键仍使用当前预设。按住配置为语音输入的按键时，实时音频暂停，OLED 切换到录音页面；
+松开并传输完本次录音后，若原会话仍有效，实时音频自动恢复。按旋钮不会开关实时麦克风。
+在软件中关闭、断开连接、取消语音登记、切到 USB、进入键盘设置或连续 4.5 秒未收到心跳，都会结束实时会话。
+心跳只能维持当前会话，无法重新开启麦克风。
+
 ## USB 原生麦克风
 
 默认关闭，开关保存在键盘 NVS，断电后保留。以下两个入口修改的是同一个设置：
@@ -166,7 +176,7 @@ INMP441 的 `L/R` 接 GND，电源和逻辑电平使用 3.3V。EC11 公共端 C�
   `USB MIC OFF` 或 `USB MIC ON`（当前设置），按 KEY4 打开确认弹窗。标题显示
   `ENABLE USB MIC?` 或 `DISABLE USB MIC?`，默认选中 `CANCEL`。
   用旋钮或方向键选择右侧按钮，按 KEY4 确认；按 KEY5 直接返回。
-- **VicoDeck**：通过 USB 连接，在「语音识别 → Windows 原生麦克风」切换。
+- **VicoDeck**：通过 USB 连接，在「麦克风 → USB 原生麦克风」切换。
 
 右侧按钮为 `SAVE` 时只保存设置，下一次进入 USB 模式生效。
 如果本次开机已启动过 USB，即使拨回了蓝牙，右侧按钮也会显示 `RESTART`。

@@ -313,7 +313,10 @@ static const EffectFunc EFFECT_FUNCS[] = {
 // =============================================================================
 
 void rbgLedInit() {
-    FASTLED_MIN_SETUP(RBG_LED_PIN, leds, RBG_LED_COUNT);
+    if (!FASTLED_MIN_SETUP(RBG_LED_PIN, leds, RBG_LED_COUNT)) {
+        log_e("RGB initialization failed");
+        return;
+    }
     FastLED_min<RBG_LED_PIN>.setBrightness(255);
     clearLeds();
 }

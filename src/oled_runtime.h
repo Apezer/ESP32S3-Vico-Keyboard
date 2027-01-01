@@ -12,6 +12,7 @@
 #include <NimBLEDevice.h>
 #include "key_profiles.h"
 #include "voice_capture.h"
+#include "ble_live_mic.h"
 
 /** @brief 用户可以选择的 OLED 页面编号，数值属于持久化和通信协议。 */
 enum class OledPage : uint8_t {
@@ -156,6 +157,10 @@ public:
     bool sendInputState(const uint8_t *payload);
     /** @brief 使用当前协商 MTU 尽可能发送一份语音包。 */
     void updateBleVoice(uint32_t now);
+    BleLiveMic liveMic;
+    void updateLiveMic(bool available) {
+        liveMic.update(tx_, available && voiceReady(), voiceCapture_ && voiceCapture_->active());
+    }
 
 protected:
     void onWrite(NimBLECharacteristic *characteristic, NimBLEConnInfo &connInfo) override;
@@ -173,6 +178,7 @@ private:
     static constexpr uint8_t PACKET_RGB_SETTINGS = 7;
     static constexpr uint8_t PACKET_BITMAP_SAVE = 8;
     static constexpr uint8_t PACKET_VOICE_SESSION = 9;
+    static constexpr uint8_t PACKET_LIVE_MIC = 10;
     static constexpr size_t BITMAP_BYTES = 128 * 64 / 8;
 
     // 蓝牙预设子协议使用独立包头，与 USB 复用命令编号和 5 字节 KeyBinding。

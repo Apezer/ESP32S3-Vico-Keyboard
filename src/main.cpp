@@ -246,6 +246,7 @@ void wakeOled() {
 }
 
 void updateOledSleep(unsigned long now) {
+    if (oledRuntime.liveMic.active()) return;
     if (settingsMenu.active || oled_sleeping || oledTwin.music.screen()) return;
     const uint32_t timeout = deviceSettings.oledSleepMs();
     if (timeout != 0 && powerManager.idleMilliseconds(now) >= timeout) {
@@ -318,6 +319,7 @@ void stopKeyboardInterface(KeyboardMode mode) {
             usb_mounted = false;
         }
     } else {
+        oledRuntime.liveMic.stop();
         bleKeyboard.end();
         oledRuntime.endBle();
     }
@@ -475,6 +477,7 @@ void enterPowerIdle() {
 
 /** @brief 空闲 10 分钟关屏关灯，累计 20 分钟深睡。USB 主机在线时不执行。 */
 void updatePowerSaving(uint32_t now) {
+    if (oledRuntime.liveMic.active()) return;
     const auto stage = powerManager.stage(now);
     if (stage == PowerManager::Stage::ACTIVE || settingsMenu.active ||
         voiceCapture.active() || anySleepWakeInputPressed()) {
@@ -572,6 +575,8 @@ void startVoiceFromInput(uint8_t inputIndex, uint32_t now) {
     // 一直按住时每隔错误提示周期重复启动失败的语音会话。
     voiceSuppressKeysUntilRelease = true;
     inputFeedback.reset();
+    // 按住说话独占采样器和编码器，实时会话保留至传输结束或租约失效。
+    oledRuntime.liveMic.pauseForVoice();
     const bool opus = keyboard_mode != KeyboardMode::USB && oledRuntime.voiceOpusRequested();
     if (voiceCapture.start(now, voiceTransportReady(), inputIndex + 1, opus)) {
         voiceTriggerInput = static_cast<int8_t>(inputIndex);
@@ -1254,6 +1259,7 @@ void openSettingsScreen(
 }
 
 void enterSettingsMenu() {
+    oledRuntime.liveMic.stop();
     releaseAllHid();
     wakeOled();
     settingsMenu.active = true;
@@ -1834,7 +1840,7 @@ void renderRuntimePage() {
 bool brandRuntimePageIsVisible(uint32_t now) {
     const bool profileNoticeActive = profile_notice_until != 0 &&
         static_cast<int32_t>(profile_notice_until - now) > 0;
-    return !oledTwin.music.screen() && !voiceCapture.active() &&
+    return !oledTwin.music.screen() && !voiceCapture.active() && !oledRuntime.liveMic.active() &&
         !settingsMenu.active &&
         !oled_sleeping &&
         !power_idle_active &&
@@ -1892,6 +1898,22 @@ void renderVoiceCapturePage() {
 void renderKeyStatus() {
     if (voiceCapture.active()) {
         renderVoiceCapturePage();
+        return;
+    }
+    if (oledRuntime.liveMic.streaming()) {
+        display.clearDisplay();
+        display.setTextColor(SSD1306_WHITE);
+        display.setCursor(0, 1);
+        display.setTextSize(1);
+        display.print("BLE MIC   OPUS 16K");
+        display.drawLine(0, 12, 127, 12, SSD1306_WHITE);
+        display.setCursor(40, 23);
+        display.setTextSize(2);
+        display.print("LIVE");
+        display.setTextSize(1);
+        display.setCursor(8, 51);
+        display.print("STOP IN VICODECK");
+        commitOledFrame();
         return;
     }
     if (settingsMenu.active) {
@@ -2053,6 +2075,20 @@ void loop() {
     unsigned long now = millis();
     updateUsbConnectionState(now);
     UsbMicrophone::service(keyboard_mode == KeyboardMode::USB && usb_mounted);
+
+    // 只有按住说话会独占输入；无线麦克风模式继续扫描按键、处理拨片和音量。
+    bool liveMicStarted = false;
+    if (keyboard_mode == KeyboardMode::BLE) {
+        const bool wasActive = oledRuntime.liveMic.active();
+        const bool wasStreaming = oledRuntime.liveMic.streaming();
+        oledRuntime.updateLiveMic(!settingsMenu.active);
+        liveMicStarted = !wasStreaming && oledRuntime.liveMic.streaming();
+        if (liveMicStarted || (wasActive && !oledRuntime.liveMic.active())) {
+            wakeOled();
+            display_dirty = true;
+        }
+        now = millis();
+    }
 
     // 语音独占期间仍需观察触发按键何时松开；随后派发旋钮按压与旋转事件。
     updateVoiceKeyRelease(now);
@@ -2290,6 +2326,7 @@ void loop() {
     // GIF 动画从 SPIFFS 逐帧读取并按文件中的时长非阻塞播放；没有用户动画时
     // 使用内置宇航员示例。这里只在播放器产生新帧时请求 OLED 重绘。
     const bool animationVisible =
+        !oledRuntime.liveMic.active() &&
         !oledTwin.music.screen() &&
         !settingsMenu.active &&
         !oled_sleeping &&
@@ -2323,6 +2360,9 @@ void loop() {
         delay(10);
         return;
     }
+
+    // 采音页面是静态画面，不让后台动画反复占用 I2C 总线。
+    if (oledRuntime.liveMic.streaming()) display_dirty = liveMicStarted;
 
     // 蓝牙未连接时定期刷新界面。
     if (keyboard_mode == KeyboardMode::BLE && !bleKeyboard.isConnected() &&
